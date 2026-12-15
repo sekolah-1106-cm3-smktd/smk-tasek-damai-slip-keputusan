@@ -20,6 +20,41 @@ export interface SubjectRecord {
   aktif: boolean;
 }
 
+export interface StudentExamProfile {
+  tahun: string;
+  jenisPeperiksaan: string;
+  idMurid?: string;
+  nama?: string;
+  tingkatan: string;
+  kelas: string;
+  pakej: string;
+  emelDelima?: string;
+  guruKelas?: string;
+  kelasTahunDepan?: string;
+  kedudukanKelas?: string;
+  kedudukanTingkatan?: string;
+  kehadiran?: string;
+  jumlahHariTidakHadir?: string;
+  ulasanGuru?: string;
+  updatedAt: string;
+}
+
+export interface StudentExamRef {
+  tahun: string;
+  jenisPeperiksaan: string;
+  tingkatan: string;
+  kelas: string;
+  kelasTahunDepan?: string;
+  subjectCount: number;
+}
+
+export interface ExamDatasetSummary {
+  tahun: string;
+  jenisPeperiksaan: string;
+  studentCount: number;
+  resultCount: number;
+}
+
 export interface StudentRecord {
   id: string;
   idMurid: string;
@@ -31,6 +66,7 @@ export interface StudentRecord {
   emelDelima?: string;
   guruKelas?: string;
   kelasTahunDepan?: string;
+  examProfiles?: Record<string, StudentExamProfile>;
   isDummy?: boolean;
 }
 
@@ -43,6 +79,13 @@ export interface ResultRecord {
   subjekNama: string;
   markah: number | 'TH';
   gred: string;
+  idMurid?: string;
+  namaMurid?: string;
+  tingkatan?: string;
+  kelas?: string;
+  pakej?: string;
+  emelDelima?: string;
+  guruKelas?: string;
   ulasanGuru?: string;
   kehadiran?: string;
   jumlahHariTidakHadir?: string;

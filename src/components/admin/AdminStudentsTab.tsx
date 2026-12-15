@@ -1,12 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Search, Pencil, Trash2, FileText, X, RotateCcw } from 'lucide-react';
-import type { StudentRecord } from '../../types';
+import type { ExamDatasetSummary, StudentExamRef, StudentRecord } from '../../types';
 
 interface AdminStudentsTabProps {
   students: StudentRecord[];
+  studentExams?: Record<string, StudentExamRef[]>;
+  examList?: ExamDatasetSummary[];
   token: string;
   onRefresh: () => Promise<void>;
-  onViewSlip: (student: StudentRecord) => void;
+  onViewSlip: (student: StudentRecord, tahun?: string, jenisPeperiksaan?: string) => void;
 }
 
 const EMPTY_FORM = {
@@ -24,12 +26,15 @@ const EMPTY_FORM = {
 
 export const AdminStudentsTab: React.FC<AdminStudentsTabProps> = ({
   students,
+  studentExams = {},
+  examList = [],
   token,
   onRefresh,
   onViewSlip,
 }) => {
   const [query, setQuery] = useState('');
   const [filterKelas, setFilterKelas] = useState('');
+  const [filterExam, setFilterExam] = useState('');
   const [showModal, setShowModal] = useState(false);
   const [editingStudent, setEditingStudent] = useState<StudentRecord | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
@@ -48,28 +53,88 @@ export const AdminStudentsTab: React.FC<AdminStudentsTabProps> = ({
     });
   }, [students]);
 
-  const classes = useMemo(
-    () => Array.from(new Set(students.map((s) => s.kelas))).sort(),
-    [students]
-  );
+  const availableExams = useMemo(() => {
+    if (examList.length > 0) return examList;
+    const map = new Map<string, ExamDatasetSummary>();
+    for (const refs of Object.values(studentExams)) {
+      for (const ref of refs) {
+        const key = `${ref.tahun}|${ref.jenisPeperiksaan.toUpperCase()}`;
+        const existing = map.get(key);
+        if (existing) {
+          existing.studentCount++;
+          existing.resultCount += ref.subjectCount;
+        } else {
+          map.set(key, {
+            tahun: ref.tahun,
+            jenisPeperiksaan: ref.jenisPeperiksaan.toUpperCase(),
+            studentCount: 1,
+            resultCount: ref.subjectCount,
+          });
+        }
+      }
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => b.tahun.localeCompare(a.tahun) || a.jenisPeperiksaan.localeCompare(b.jenisPeperiksaan)
+    );
+  }, [examList, studentExams]);
+
+  const getExamViewForStudent = (stu: StudentRecord): {
+    tingkatan: string;
+    kelas: string;
+    kelasTahunDepan: string;
+    matchedExam?: StudentExamRef;
+  } => {
+    const refs = studentExams[stu.id] || [];
+    if (filterExam) {
+      const [fTahun, fExam] = filterExam.split('|');
+      const found = refs.find(
+        (r) => r.tahun === fTahun && r.jenisPeperiksaan.toUpperCase() === fExam.toUpperCase()
+      );
+      if (found) {
+        return {
+          tingkatan: found.tingkatan || stu.tingkatan,
+          kelas: found.kelas || stu.kelas,
+          kelasTahunDepan: found.kelasTahunDepan ?? stu.kelasTahunDepan ?? '',
+          matchedExam: found,
+        };
+      }
+    }
+    return {
+      tingkatan: stu.tingkatan,
+      kelas: stu.kelas,
+      kelasTahunDepan: stu.kelasTahunDepan || '',
+    };
+  };
+
+  const classes = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of students) {
+      const view = getExamViewForStudent(s);
+      if (filterExam && !view.matchedExam) continue;
+      if (view.kelas) set.add(view.kelas);
+    }
+    return Array.from(set).sort();
+  }, [students, filterExam, studentExams]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return students.filter((s) => {
+      const view = getExamViewForStudent(s);
+      if (filterExam && !view.matchedExam) return false;
       if (filterKelas === '__DUMMY__' && !s.isDummy) return false;
       if (filterKelas === '__REAL__' && s.isDummy) return false;
-      if (filterKelas && filterKelas !== '__DUMMY__' && filterKelas !== '__REAL__' && s.kelas !== filterKelas) {
+      if (filterKelas && filterKelas !== '__DUMMY__' && filterKelas !== '__REAL__' && view.kelas !== filterKelas) {
         return false;
       }
       if (!q) return true;
       return (
         s.nama.toLowerCase().includes(q) ||
         s.noIc.includes(q) ||
-        s.kelas.toLowerCase().includes(q) ||
+        view.kelas.toLowerCase().includes(q) ||
         s.idMurid.toLowerCase().includes(q)
       );
     });
-  }, [students, query, filterKelas]);
+  }, [students, query, filterKelas, filterExam, studentExams]);
 
   const openAdd = () => {
     setEditingStudent(null);
@@ -278,7 +343,7 @@ export const AdminStudentsTab: React.FC<AdminStudentsTabProps> = ({
         </div>
       )}
 
-      {/* Bar Carian & Penapis Kelas */}
+      {/* Bar Carian, Penapis Peperiksaan & Penapis Kelas */}
       <div className="flex flex-col gap-3 sm:flex-row">
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -291,11 +356,26 @@ export const AdminStudentsTab: React.FC<AdminStudentsTabProps> = ({
           />
         </div>
         <select
+          value={filterExam}
+          onChange={(e) => {
+            setFilterExam(e.target.value);
+            setFilterKelas('');
+          }}
+          className="rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-700 focus:outline-none sm:w-64"
+        >
+          <option value="">Semua Peperiksaan</option>
+          {availableExams.map((ex) => (
+            <option key={`${ex.tahun}|${ex.jenisPeperiksaan}`} value={`${ex.tahun}|${ex.jenisPeperiksaan}`}>
+              {ex.jenisPeperiksaan} · {ex.tahun} ({ex.studentCount} murid)
+            </option>
+          ))}
+        </select>
+        <select
           value={filterKelas}
           onChange={(e) => setFilterKelas(e.target.value)}
-          className="rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-700 focus:outline-none sm:w-56"
+          className="rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-700 focus:outline-none sm:w-52"
         >
-          <option value="">Semua Murid ({students.length})</option>
+          <option value="">Semua Kelas ({filtered.length})</option>
           <option value="__DUMMY__">Data Ujian Sahaja (Dummy)</option>
           <option value="__REAL__">Murid Sebenar Sahaja</option>
           {classes.map((c) => (
@@ -352,7 +432,7 @@ export const AdminStudentsTab: React.FC<AdminStudentsTabProps> = ({
               <th className="px-4 py-3">No. IC</th>
               <th className="px-4 py-3">E-mel DELIMa</th>
               <th className="px-4 py-3">Tingkatan · Kelas</th>
-              <th className="px-4 py-3">Pakej Aliran</th>
+              <th className="px-4 py-3">Rekod Peperiksaan</th>
               <th className="px-4 py-3 text-right">Tindakan</th>
             </tr>
           </thead>
@@ -366,6 +446,9 @@ export const AdminStudentsTab: React.FC<AdminStudentsTabProps> = ({
             ) : (
               filtered.map((stu) => {
                 const isChecked = selectedIds.has(stu.id);
+                const examView = getExamViewForStudent(stu);
+                const refs = studentExams[stu.id] || [];
+                const slipTarget = examView.matchedExam || refs[0];
                 return (
                 <tr key={stu.id} className={isChecked ? 'bg-blue-50/50 hover:bg-blue-50/70' : 'hover:bg-slate-50/70'}>
                   <td className="px-3 py-3 text-center">
@@ -393,19 +476,43 @@ export const AdminStudentsTab: React.FC<AdminStudentsTabProps> = ({
                     {stu.emelDelima || '—'}
                   </td>
                   <td className="px-4 py-3 text-slate-700">
-                    {stu.tingkatan} · {stu.kelas}
-                    {stu.kelasTahunDepan && (
+                    {examView.tingkatan} · {examView.kelas}
+                    {examView.kelasTahunDepan && (
                       <span className="block text-[11px] font-medium text-blue-700">
-                        Tahun Depan: {stu.kelasTahunDepan}
+                        Tahun Depan: {examView.kelasTahunDepan}
                       </span>
                     )}
                   </td>
-                  <td className="px-4 py-3 text-xs text-slate-600">{stu.pakej}</td>
+                  <td className="px-4 py-3 text-xs text-slate-600">
+                    {refs.length === 0 ? (
+                      <span className="text-slate-400">Belum ada rekod ujian</span>
+                    ) : (
+                      <div className="flex flex-col gap-1">
+                        {refs.map((ref) => (
+                          <button
+                            key={`${ref.tahun}|${ref.jenisPeperiksaan}`}
+                            type="button"
+                            onClick={() => onViewSlip(stu, ref.tahun, ref.jenisPeperiksaan)}
+                            className="inline-flex items-center justify-between gap-2 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-left text-[11px] font-medium text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-800"
+                          >
+                            <span className="truncate font-semibold">
+                              {ref.jenisPeperiksaan} ({ref.tahun})
+                            </span>
+                            <span className="font-mono-tabular text-slate-500 shrink-0">
+                              {ref.kelas} · {ref.subjectCount} subj
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </td>
                   <td className="px-4 py-3">
                     <div className="flex items-center justify-end gap-1.5">
                       <button
                         type="button"
-                        onClick={() => onViewSlip(stu)}
+                        onClick={() =>
+                          onViewSlip(stu, slipTarget?.tahun, slipTarget?.jenisPeperiksaan)
+                        }
                         title="Lihat Slip Murid"
                         className="rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 whitespace-nowrap"
                       >

@@ -13,15 +13,19 @@ import {
 import {
   AdminTokenPayload,
   appendLog,
+  buildExamDatasetSummaries,
+  buildStudentExamMap,
   buildStudentSlip,
   createBackupFile,
   getAdminStats,
   getBackupFilePath,
   getCustomLogoFile,
+  getExamKey,
   hashPassword,
   listBackupFiles,
   loadDatabase,
   normalizeIc,
+  resolveStudentForExam,
   restoreDummySeedData,
   sanitizeAdminRecord,
   saveDatabase,
@@ -363,6 +367,8 @@ async function startServer() {
     res.json({
       stats: getAdminStats(db),
       students: db.MURID,
+      studentExams: buildStudentExamMap(db),
+      examDatasetSummaries: buildExamDatasetSummaries(db),
       subjects: db.SUBJEK,
       settings: db.TETAPAN,
       admins: db.PENTADBIR.map(sanitizeAdminRecord),
@@ -574,8 +580,18 @@ async function startServer() {
       list = list.filter((r) => r.jenisPeperiksaan.toUpperCase() === jenisPeperiksaan.toUpperCase());
     }
     if (typeof kelas === 'string' && kelas) {
-      const studentIdsInClass = new Set(db.MURID.filter((m) => m.kelas === kelas).map((m) => m.id));
-      list = list.filter((r) => studentIdsInClass.has(r.muridId));
+      const targetTahun = typeof tahun === 'string' && tahun ? tahun : '';
+      const targetExam = typeof jenisPeperiksaan === 'string' && jenisPeperiksaan ? jenisPeperiksaan : '';
+      const studentIdsInClass = new Set(
+        db.MURID.filter((m) => {
+          if (targetTahun && targetExam) {
+            return resolveStudentForExam(db, m, targetTahun, targetExam).kelas === kelas;
+          }
+          if (m.kelas === kelas) return true;
+          return Object.values(m.examProfiles || {}).some((p) => p.kelas === kelas);
+        }).map((m) => m.id)
+      );
+      list = list.filter((r) => studentIdsInClass.has(r.muridId) || (r.kelas && r.kelas === kelas));
     }
 
     res.json({ results: list });
@@ -606,6 +622,10 @@ async function startServer() {
       return;
     }
 
+    const cleanTahun = String(tahun).trim();
+    const cleanExam = String(jenisPeperiksaan).trim().toUpperCase();
+    const examKey = getExamKey(cleanTahun, cleanExam);
+    const examStudent = resolveStudentForExam(db, student, cleanTahun, cleanExam);
     const normalizedNextYearClass =
       kelasTahunDepan !== undefined ? String(kelasTahunDepan).trim().toUpperCase() : undefined;
     if (normalizedNextYearClass !== undefined) {
@@ -614,6 +634,32 @@ async function startServer() {
 
     const subjectMap = new Map(db.SUBJEK.map((s) => [s.kod, s.nama]));
     const now = new Date().toISOString();
+
+    if (!student.examProfiles) {
+      student.examProfiles = {};
+    }
+    const prevProfile = student.examProfiles[examKey];
+    student.examProfiles[examKey] = {
+      tahun: cleanTahun,
+      jenisPeperiksaan: cleanExam,
+      idMurid: prevProfile?.idMurid || examStudent.idMurid,
+      nama: prevProfile?.nama || examStudent.nama,
+      tingkatan: examStudent.tingkatan,
+      kelas: examStudent.kelas,
+      pakej: examStudent.pakej,
+      emelDelima: examStudent.emelDelima,
+      guruKelas: examStudent.guruKelas,
+      kelasTahunDepan:
+        normalizedNextYearClass !== undefined ? normalizedNextYearClass : examStudent.kelasTahunDepan,
+      kedudukanKelas: kedudukanKelas !== undefined ? String(kedudukanKelas) : prevProfile?.kedudukanKelas || '',
+      kedudukanTingkatan:
+        kedudukanTingkatan !== undefined ? String(kedudukanTingkatan) : prevProfile?.kedudukanTingkatan || '',
+      kehadiran: kehadiran !== undefined ? String(kehadiran) : prevProfile?.kehadiran || '',
+      jumlahHariTidakHadir:
+        jumlahHariTidakHadir !== undefined ? String(jumlahHariTidakHadir) : prevProfile?.jumlahHariTidakHadir || '',
+      ulasanGuru: ulasanGuru !== undefined ? String(ulasanGuru) : prevProfile?.ulasanGuru || '',
+      updatedAt: now,
+    };
 
     // Replace existing subject entries for this student + year + exam that are included, or update all passed entries
     const incomingCodes = new Set<string>();
@@ -634,7 +680,7 @@ async function startServer() {
         markah = Math.round(num);
       }
 
-      const activeScale = getGradeScaleForStudent(student.tingkatan, db.TETAPAN);
+      const activeScale = getGradeScaleForStudent(examStudent.tingkatan, db.TETAPAN);
       const gred =
         item.gred && String(item.gred).trim() !== ''
           ? String(item.gred).trim().toUpperCase()
@@ -643,14 +689,21 @@ async function startServer() {
       const existingIdx = db.KEPUTUSAN.findIndex(
         (r) =>
           r.muridId === muridId &&
-          r.tahun === String(tahun) &&
-          r.jenisPeperiksaan.toUpperCase() === String(jenisPeperiksaan).toUpperCase() &&
+          r.tahun === cleanTahun &&
+          r.jenisPeperiksaan.toUpperCase() === cleanExam &&
           r.subjekKod === kod
       );
 
       if (existingIdx !== -1) {
         db.KEPUTUSAN[existingIdx] = {
           ...db.KEPUTUSAN[existingIdx],
+          idMurid: examStudent.idMurid,
+          namaMurid: examStudent.nama,
+          tingkatan: examStudent.tingkatan,
+          kelas: examStudent.kelas,
+          pakej: examStudent.pakej,
+          emelDelima: examStudent.emelDelima,
+          guruKelas: examStudent.guruKelas,
           markah,
           gred,
           ulasanGuru: ulasanGuru !== undefined ? String(ulasanGuru) : db.KEPUTUSAN[existingIdx].ulasanGuru,
@@ -675,12 +728,19 @@ async function startServer() {
         db.KEPUTUSAN.push({
           id: `res-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
           muridId,
-          tahun: String(tahun),
-          jenisPeperiksaan: String(jenisPeperiksaan).toUpperCase(),
+          tahun: cleanTahun,
+          jenisPeperiksaan: cleanExam,
           subjekKod: kod,
           subjekNama: subjectMap.get(kod) || kod,
           markah,
           gred,
+          idMurid: examStudent.idMurid,
+          namaMurid: examStudent.nama,
+          tingkatan: examStudent.tingkatan,
+          kelas: examStudent.kelas,
+          pakej: examStudent.pakej,
+          emelDelima: examStudent.emelDelima,
+          guruKelas: examStudent.guruKelas,
           ulasanGuru: ulasanGuru ? String(ulasanGuru) : '',
           kehadiran: kehadiran ? String(kehadiran) : '',
           jumlahHariTidakHadir: jumlahHariTidakHadir !== undefined ? String(jumlahHariTidakHadir) : '',
@@ -699,8 +759,8 @@ async function startServer() {
         (r) =>
           !(
             r.muridId === muridId &&
-            r.tahun === String(tahun) &&
-            r.jenisPeperiksaan.toUpperCase() === String(jenisPeperiksaan).toUpperCase() &&
+            r.tahun === cleanTahun &&
+            r.jenisPeperiksaan.toUpperCase() === cleanExam &&
             !incomingCodes.has(r.subjekKod)
           )
       );
@@ -710,7 +770,7 @@ async function startServer() {
       db,
       req.adminUser!.nama,
       'KEMAS KINI KEPUTUSAN',
-      `Mengemas kini ${updatedCount} rekod mata pelajaran untuk ${student.nama} (${jenisPeperiksaan} ${tahun}).`
+      `Mengemas kini ${updatedCount} rekod mata pelajaran untuk ${examStudent.nama} (${cleanExam} ${cleanTahun}).`
     );
     saveDatabase(db);
 
@@ -731,6 +791,9 @@ async function startServer() {
       return;
     }
 
+    const cleanTahun = String(tahun).trim();
+    const cleanExam = String(jenisPeperiksaan).trim().toUpperCase();
+    const examKey = getExamKey(cleanTahun, cleanExam);
     const now = new Date().toISOString();
     let count = 0;
 
@@ -747,7 +810,29 @@ async function startServer() {
       }
 
       const stu = db.MURID.find((m) => m.id === muridId);
-      const activeScale = getGradeScaleForStudent(stu?.tingkatan, db.TETAPAN);
+      const examStu = stu ? resolveStudentForExam(db, stu, cleanTahun, cleanExam) : undefined;
+      if (stu && examStu) {
+        if (!stu.examProfiles) stu.examProfiles = {};
+        if (!stu.examProfiles[examKey]) {
+          stu.examProfiles[examKey] = {
+            tahun: cleanTahun,
+            jenisPeperiksaan: cleanExam,
+            idMurid: examStu.idMurid,
+            nama: examStu.nama,
+            tingkatan: examStu.tingkatan,
+            kelas: examStu.kelas,
+            pakej: examStu.pakej,
+            emelDelima: examStu.emelDelima,
+            guruKelas: examStu.guruKelas,
+            kelasTahunDepan: examStu.kelasTahunDepan,
+            updatedAt: now,
+          };
+        } else {
+          stu.examProfiles[examKey].updatedAt = now;
+        }
+      }
+
+      const activeScale = getGradeScaleForStudent(examStu?.tingkatan, db.TETAPAN);
       const gred =
         row.gred && String(row.gred).trim() !== ''
           ? String(row.gred).trim().toUpperCase()
@@ -756,23 +841,42 @@ async function startServer() {
       const idx = db.KEPUTUSAN.findIndex(
         (r) =>
           r.muridId === muridId &&
-          r.tahun === String(tahun) &&
-          r.jenisPeperiksaan.toUpperCase() === String(jenisPeperiksaan).toUpperCase() &&
+          r.tahun === cleanTahun &&
+          r.jenisPeperiksaan.toUpperCase() === cleanExam &&
           r.subjekKod === subject.kod
       );
 
       if (idx !== -1) {
-        db.KEPUTUSAN[idx] = { ...db.KEPUTUSAN[idx], markah, gred, updatedAt: now };
+        db.KEPUTUSAN[idx] = {
+          ...db.KEPUTUSAN[idx],
+          idMurid: examStu?.idMurid ?? db.KEPUTUSAN[idx].idMurid,
+          namaMurid: examStu?.nama ?? db.KEPUTUSAN[idx].namaMurid,
+          tingkatan: examStu?.tingkatan ?? db.KEPUTUSAN[idx].tingkatan,
+          kelas: examStu?.kelas ?? db.KEPUTUSAN[idx].kelas,
+          pakej: examStu?.pakej ?? db.KEPUTUSAN[idx].pakej,
+          emelDelima: examStu?.emelDelima ?? db.KEPUTUSAN[idx].emelDelima,
+          guruKelas: examStu?.guruKelas ?? db.KEPUTUSAN[idx].guruKelas,
+          markah,
+          gred,
+          updatedAt: now,
+        };
       } else {
         db.KEPUTUSAN.push({
           id: `res-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
           muridId,
-          tahun: String(tahun),
-          jenisPeperiksaan: String(jenisPeperiksaan).toUpperCase(),
+          tahun: cleanTahun,
+          jenisPeperiksaan: cleanExam,
           subjekKod: subject.kod,
           subjekNama: subject.nama,
           markah,
           gred,
+          idMurid: examStu?.idMurid,
+          namaMurid: examStu?.nama,
+          tingkatan: examStu?.tingkatan,
+          kelas: examStu?.kelas,
+          pakej: examStu?.pakej,
+          emelDelima: examStu?.emelDelima,
+          guruKelas: examStu?.guruKelas,
           updatedAt: now,
         });
       }
@@ -1052,58 +1156,71 @@ async function startServer() {
     const kelasFilter = String(req.query.kelas || '').trim().toUpperCase();
     const q = String(req.query.q || '').trim().toLowerCase();
 
+    const examKey = getExamKey(tahun, jenisPeperiksaan);
     const muridIdsWithResults = new Set(
       db.KEPUTUSAN.filter(
         (r) => r.tahun === tahun && r.jenisPeperiksaan.toUpperCase() === jenisPeperiksaan
       ).map((r) => r.muridId)
     );
 
-    const matchingStudents = db.MURID.filter((m) => {
-      if (!muridIdsWithResults.has(m.id)) return false;
-      if (kelasFilter && m.kelas.toUpperCase() !== kelasFilter) return false;
+    const examEntries = db.MURID.filter(
+      (m) => muridIdsWithResults.has(m.id) || Boolean(m.examProfiles?.[examKey])
+    ).map((stu) => ({
+      stu,
+      resolved: resolveStudentForExam(db, stu, tahun, jenisPeperiksaan),
+      hasResults: muridIdsWithResults.has(stu.id),
+    }));
+
+    const matchingEntries = examEntries.filter(({ stu, resolved }) => {
+      if (kelasFilter && resolved.kelas.toUpperCase() !== kelasFilter) return false;
       if (q) {
         return (
-          m.nama.toLowerCase().includes(q) ||
-          m.noIc.includes(q) ||
-          m.kelas.toLowerCase().includes(q) ||
-          (m.emelDelima || '').toLowerCase().includes(q)
+          resolved.nama.toLowerCase().includes(q) ||
+          stu.noIc.includes(q) ||
+          resolved.kelas.toLowerCase().includes(q) ||
+          resolved.emelDelima.toLowerCase().includes(q)
         );
       }
       return true;
     });
 
-    const items = matchingStudents.map((stu) => {
+    const items = matchingEntries.map(({ stu, resolved }) => {
       const slip = buildStudentSlip(db, stu, tahun, jenisPeperiksaan);
+      const prof = stu.examProfiles?.[examKey];
       return {
         id: stu.id,
-        idMurid: stu.idMurid,
-        nama: stu.nama,
+        idMurid: resolved.idMurid,
+        nama: resolved.nama,
         noIc: stu.noIc,
-        kelas: stu.kelas,
-        tingkatan: stu.tingkatan,
-        emelDelima: stu.emelDelima || '',
+        kelas: resolved.kelas,
+        tingkatan: resolved.tingkatan,
+        emelDelima: resolved.emelDelima,
         jumlahSubjek: slip?.rumusan.jumlahSubjek || 0,
         bilanganLulus: slip?.rumusan.bilanganLulus || 0,
         purataMarkah: slip?.rumusan.purataMarkah || 0,
-        kedudukanKelas: slip?.maklumatMurid.kedudukanKelas || '—',
-        kedudukanTingkatan: slip?.maklumatMurid.kedudukanTingkatan || '—',
-        jumlahHariTidakHadir: slip?.maklumatMurid.jumlahHariTidakHadir ?? '—',
-        kelasTahunDepan: slip?.maklumatMurid.kelasTahunDepan || stu.kelasTahunDepan || '',
+        kedudukanKelas: slip?.maklumatMurid.kedudukanKelas || prof?.kedudukanKelas || '—',
+        kedudukanTingkatan: slip?.maklumatMurid.kedudukanTingkatan || prof?.kedudukanTingkatan || '—',
+        jumlahHariTidakHadir: slip?.maklumatMurid.jumlahHariTidakHadir ?? prof?.jumlahHariTidakHadir ?? '—',
+        kelasTahunDepan: slip?.maklumatMurid.kelasTahunDepan || resolved.kelasTahunDepan || '',
       };
     });
 
     const availableClasses = Array.from(
-      new Set(db.MURID.filter((m) => muridIdsWithResults.has(m.id)).map((m) => m.kelas))
+      new Set(examEntries.map(({ resolved }) => resolved.kelas).filter(Boolean))
     ).sort();
 
     const classCountMap = new Map<string, { kelas: string; tingkatan: string; count: number }>();
-    for (const m of db.MURID) {
-      if (!muridIdsWithResults.has(m.id)) continue;
-      const existing = classCountMap.get(m.kelas);
+    for (const { resolved, hasResults } of examEntries) {
+      if (!hasResults) continue;
+      const existing = classCountMap.get(resolved.kelas);
       if (existing) {
         existing.count++;
       } else {
-        classCountMap.set(m.kelas, { kelas: m.kelas, tingkatan: m.tingkatan, count: 1 });
+        classCountMap.set(resolved.kelas, {
+          kelas: resolved.kelas,
+          tingkatan: resolved.tingkatan,
+          count: 1,
+        });
       }
     }
     const classSummaries = Array.from(classCountMap.values()).sort((a, b) =>
@@ -1131,9 +1248,13 @@ async function startServer() {
       return;
     }
 
-    const classStudents = db.MURID.filter((m) => m.kelas.toUpperCase() === kelas).sort((a, b) =>
-      a.nama.localeCompare(b.nama)
-    );
+    const classStudents = db.MURID.map((m) => ({
+      stu: m,
+      resolved: resolveStudentForExam(db, m, tahun, jenisPeperiksaan),
+    }))
+      .filter(({ resolved }) => resolved.kelas.toUpperCase() === kelas)
+      .sort((a, b) => a.resolved.nama.localeCompare(b.resolved.nama))
+      .map(({ stu }) => stu);
 
     const slips = classStudents
       .map((stu) => buildStudentSlip(db, stu, tahun, jenisPeperiksaan))
@@ -1183,9 +1304,15 @@ async function startServer() {
       return idx >= 0 ? idx : 99;
     };
 
-    const tingkatanList = Array.from(new Set(db.MURID.map((m) => m.tingkatan).filter(Boolean))).sort(
-      (a, b) => formRank(a) - formRank(b) || a.localeCompare(b)
-    );
+    const resolvedEntries = db.MURID.map((m) => ({
+      stu: m,
+      resolved: resolveStudentForExam(db, m, tahun, jenisPeperiksaan),
+    }));
+    const resolvedMap = new Map(resolvedEntries.map(({ stu, resolved }) => [stu.id, resolved]));
+
+    const tingkatanList = Array.from(
+      new Set(resolvedEntries.map(({ resolved }) => resolved.tingkatan).filter(Boolean))
+    ).sort((a, b) => formRank(a) - formRank(b) || a.localeCompare(b));
 
     const matchesTingkatan = (tingkatan: string): boolean => {
       if (!filterTingkatan) return true;
@@ -1194,27 +1321,30 @@ async function startServer() {
       return tingkatan.trim().toUpperCase() === filterTingkatan.toUpperCase();
     };
 
-    const studentsByTingkatan = db.MURID.filter((m) => matchesTingkatan(m.tingkatan));
-    const availableClasses = Array.from(new Set(studentsByTingkatan.map((m) => m.kelas))).sort();
-    const students = filterKelas
-      ? studentsByTingkatan.filter((m) => m.kelas === filterKelas)
+    const studentsByTingkatan = resolvedEntries.filter(({ resolved }) =>
+      matchesTingkatan(resolved.tingkatan)
+    );
+    const availableClasses = Array.from(
+      new Set(studentsByTingkatan.map(({ resolved }) => resolved.kelas).filter(Boolean))
+    ).sort();
+    const filteredEntries = filterKelas
+      ? studentsByTingkatan.filter(({ resolved }) => resolved.kelas === filterKelas)
       : studentsByTingkatan;
-    const studentMap = new Map(db.MURID.map((m) => [m.id, m]));
 
-    const studentSummaries = students.map((stu) => {
+    const studentSummaries = filteredEntries.map(({ stu, resolved }) => {
       const slip = buildStudentSlip(db, stu, tahun, jenisPeperiksaan);
       return {
         id: stu.id,
-        idMurid: stu.idMurid,
-        nama: stu.nama,
-        kelas: stu.kelas,
-        tingkatan: stu.tingkatan,
-        emelDelima: stu.emelDelima || '',
+        idMurid: resolved.idMurid,
+        nama: resolved.nama,
+        kelas: resolved.kelas,
+        tingkatan: resolved.tingkatan,
+        emelDelima: resolved.emelDelima,
         kehadiran: slip?.maklumatMurid.kehadiran || '—',
         jumlahHariTidakHadir: slip?.maklumatMurid.jumlahHariTidakHadir ?? '—',
         kedudukanKelas: slip?.maklumatMurid.kedudukanKelas || '—',
         kedudukanTingkatan: slip?.maklumatMurid.kedudukanTingkatan || '—',
-        kelasTahunDepan: slip?.maklumatMurid.kelasTahunDepan || stu.kelasTahunDepan || '',
+        kelasTahunDepan: slip?.maklumatMurid.kelasTahunDepan || resolved.kelasTahunDepan || '',
         adaKeputusan: Boolean(slip),
         jumlahSubjek: slip?.rumusan.jumlahSubjek ?? 0,
         bilanganLulus: slip?.rumusan.bilanganLulus ?? 0,
@@ -1226,7 +1356,7 @@ async function startServer() {
     });
 
     // Subject performance & Grade analysis
-    const studentIds = new Set(students.map((s) => s.id));
+    const studentIds = new Set(filteredEntries.map(({ stu }) => stu.id));
     const filteredResults = db.KEPUTUSAN.filter(
       (r) =>
         studentIds.has(r.muridId) &&
@@ -1344,8 +1474,8 @@ async function startServer() {
     };
 
     for (const r of filteredResults) {
-      const stu = studentMap.get(r.muridId);
-      const tingkatan = stu?.tingkatan || 'Tingkatan 5';
+      const resolvedStu = resolvedMap.get(r.muridId);
+      const tingkatan = resolvedStu?.tingkatan || r.tingkatan || 'Tingkatan 5';
       const isLower = isLowerSecondaryForm(tingkatan);
       const tier: SchoolTier = isLower ? 'MENENGAH_RENDAH' : 'MENENGAH_ATAS';
       const baseKeys = isLower ? lowerBaseKeys : upperBaseKeys;

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type {
   CsvDriveLinkConfig,
+  ExamDatasetSummary,
   GradeRule,
   PortalSettings,
   ResultRecord,
@@ -27,6 +28,7 @@ interface AdminResultsTabProps {
   students: StudentRecord[];
   subjects: SubjectRecord[];
   settings: PortalSettings;
+  examDatasetSummaries?: ExamDatasetSummary[];
   token: string;
   onRefresh: () => Promise<void>;
   onOpenSlip?: (studentId: string, tahun: string, exam: string) => void;
@@ -80,6 +82,7 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
   students,
   subjects,
   settings,
+  examDatasetSummaries = [],
   token,
   onRefresh,
   onOpenSlip,
@@ -105,8 +108,23 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
   const [kelasTahunDepan, setKelasTahunDepan] = useState('');
   const [addSubjectCode, setAddSubjectCode] = useState(subjects[0]?.kod || 'BM');
 
+  const activeExamKey = `${tahun.trim()}|${exam.trim().toUpperCase()}`;
+
+  const getStudentClassForExam = useCallback(
+    (stu: StudentRecord) => stu.examProfiles?.[activeExamKey]?.kelas || stu.kelas,
+    [activeExamKey]
+  );
+
+  const getStudentFormForExam = useCallback(
+    (stu: StudentRecord) => stu.examProfiles?.[activeExamKey]?.tingkatan || stu.tingkatan,
+    [activeExamKey]
+  );
+
   // Bulk editing state
-  const classes = useMemo(() => Array.from(new Set(students.map((s) => s.kelas))).sort(), [students]);
+  const classes = useMemo(
+    () => Array.from(new Set(students.map((s) => getStudentClassForExam(s)))).sort(),
+    [students, getStudentClassForExam]
+  );
   const [bulkClass, setBulkClass] = useState(classes[0] || '');
   const [bulkSubject, setBulkSubject] = useState(subjects[0]?.kod || 'BM');
   const [bulkMarks, setBulkMarks] = useState<Record<string, string>>({});
@@ -136,6 +154,16 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
     setCsvLinks(settings.csvDriveLinks || []);
   }, [settings.csvDriveLinks]);
 
+  useEffect(() => {
+    setSlipFilterKelas('');
+  }, [tahun, exam]);
+
+  useEffect(() => {
+    if (classes.length > 0 && !classes.includes(bulkClass)) {
+      setBulkClass(classes[0]);
+    }
+  }, [classes, bulkClass]);
+
   const loadExamSlipList = useCallback(async () => {
     if (mode !== 'csv') return;
     setLoadingSlips(true);
@@ -152,9 +180,13 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
       });
       if (res.ok) {
         const data = await res.json();
+        const nextClasses: string[] = data.classes || [];
         setSlipRows(data.items || []);
-        setSlipClasses(data.classes || []);
+        setSlipClasses(nextClasses);
         setSlipClassSummaries(data.classSummaries || []);
+        if (slipFilterKelas && !nextClasses.includes(slipFilterKelas)) {
+          setSlipFilterKelas('');
+        }
       }
     } catch {
       // keep silent
@@ -171,6 +203,7 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
     () => students.find((s) => s.id === selectedStudentId),
     [students, selectedStudentId]
   );
+  const selectedStudentForm = selectedStudent ? getStudentFormForExam(selectedStudent) : undefined;
 
   const calcAutoGrade = (val: string, tingkatan?: string) => {
     const clean = val.trim().toUpperCase();
@@ -209,22 +242,32 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
             gred: r.gred,
           }))
         );
-        setUlasanGuru(list.find((r) => r.ulasanGuru)?.ulasanGuru || '');
-        setKehadiran(list.find((r) => r.kehadiran)?.kehadiran || '');
+        const selectedStu = students.find((s) => s.id === selectedStudentId);
+        const examProfile = selectedStu?.examProfiles?.[activeExamKey];
+        setUlasanGuru(list.find((r) => r.ulasanGuru)?.ulasanGuru || examProfile?.ulasanGuru || '');
+        setKehadiran(list.find((r) => r.kehadiran)?.kehadiran || examProfile?.kehadiran || '');
         setJumlahHariTidakHadir(
           list.find((r) => r.jumlahHariTidakHadir !== undefined && r.jumlahHariTidakHadir !== '')
-            ?.jumlahHariTidakHadir || ''
+            ?.jumlahHariTidakHadir ||
+            examProfile?.jumlahHariTidakHadir ||
+            ''
         );
-        setKedudukanKelas(list.find((r) => r.kedudukanKelas)?.kedudukanKelas || '');
-        setKedudukanTingkatan(list.find((r) => r.kedudukanTingkatan)?.kedudukanTingkatan || '');
-        const profileNextClass = students.find((s) => s.id === selectedStudentId)?.kelasTahunDepan || '';
+        setKedudukanKelas(
+          list.find((r) => r.kedudukanKelas)?.kedudukanKelas || examProfile?.kedudukanKelas || ''
+        );
+        setKedudukanTingkatan(
+          list.find((r) => r.kedudukanTingkatan)?.kedudukanTingkatan ||
+            examProfile?.kedudukanTingkatan ||
+            ''
+        );
+        const profileNextClass = examProfile?.kelasTahunDepan ?? selectedStu?.kelasTahunDepan ?? '';
         setKelasTahunDepan(
           list.find((r) => r.kelasTahunDepan && r.kelasTahunDepan.trim() !== '')?.kelasTahunDepan ||
             profileNextClass
         );
       })
       .catch(() => {});
-  }, [selectedStudentId, tahun, exam, mode, token]);
+  }, [selectedStudentId, tahun, exam, activeExamKey, mode, token, students]);
 
   // Load bulk class results
   useEffect(() => {
@@ -251,13 +294,13 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
 
   const handleAddSubjectRow = () => {
     if (entries.some((e) => e.subjekKod === addSubjectCode)) return;
-    const defaultFailGrade = isLowerSecondaryFormClient(selectedStudent?.tingkatan) ? 'F' : 'G';
+    const defaultFailGrade = isLowerSecondaryFormClient(selectedStudentForm) ? 'F' : 'G';
     setEntries([
       ...entries,
       {
         subjekKod: addSubjectCode,
         markah: '0',
-        gred: calcAutoGrade('0', selectedStudent?.tingkatan) || defaultFailGrade,
+        gred: calcAutoGrade('0', selectedStudentForm) || defaultFailGrade,
       },
     ]);
   };
@@ -306,7 +349,7 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
   };
 
   const handleSaveBulk = async () => {
-    const classStudents = students.filter((s) => s.kelas === bulkClass);
+    const classStudents = students.filter((s) => getStudentClassForExam(s) === bulkClass);
     const rows = classStudents.map((stu) => ({
       muridId: stu.id,
       markah: bulkMarks[stu.id] ?? '',
@@ -614,35 +657,76 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
       </div>
 
       {/* Penapis Umum Tahun & Jenis Peperiksaan */}
-      <div className="grid grid-cols-1 gap-4 rounded-lg border border-slate-200 bg-white p-4 sm:grid-cols-2">
-        <div>
-          <label className="block text-xs font-bold text-slate-700">TAHUN PEPERIKSAAN</label>
-          <select
-            value={tahun}
-            onChange={(e) => setTahun(e.target.value)}
-            className="font-mono-tabular mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-          >
-            {settings.senaraiTahun.map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </select>
+      <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label className="block text-xs font-bold text-slate-700">TAHUN PEPERIKSAAN</label>
+            <select
+              value={tahun}
+              onChange={(e) => setTahun(e.target.value)}
+              className="font-mono-tabular mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            >
+              {settings.senaraiTahun.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-slate-700">JENIS PEPERIKSAAN</label>
+            <select
+              value={exam}
+              onChange={(e) => setExam(e.target.value)}
+              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            >
+              {settings.senaraiPeperiksaan.map((e) => (
+                <option key={e.kod} value={e.kod}>
+                  {e.nama}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
-        <div>
-          <label className="block text-xs font-bold text-slate-700">JENIS PEPERIKSAAN</label>
-          <select
-            value={exam}
-            onChange={(e) => setExam(e.target.value)}
-            className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-          >
-            {settings.senaraiPeperiksaan.map((e) => (
-              <option key={e.kod} value={e.kod}>
-                {e.nama}
-              </option>
-            ))}
-          </select>
-        </div>
+
+        {examDatasetSummaries.length > 0 && (
+          <div className="border-t border-slate-200 pt-3">
+            <p className="text-xs font-bold text-[#0F2957]">
+              Rekod Data Tersimpan Mengikut Jenis Peperiksaan (Klik untuk Papar)
+            </p>
+            <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              {examDatasetSummaries.map((ds) => {
+                const isActive =
+                  ds.tahun === tahun && ds.jenisPeperiksaan.toUpperCase() === exam.toUpperCase();
+                return (
+                  <button
+                    key={`${ds.tahun}|${ds.jenisPeperiksaan}`}
+                    type="button"
+                    onClick={() => {
+                      setTahun(ds.tahun);
+                      setExam(ds.jenisPeperiksaan);
+                    }}
+                    className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+                      isActive
+                        ? 'border-blue-700 bg-blue-50 text-[#0F2957]'
+                        : 'border-slate-200 bg-slate-50/70 text-slate-700 hover:border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold truncate">{ds.jenisPeperiksaan}</span>
+                      <span className="font-mono-tabular text-xs font-semibold text-blue-700">
+                        {ds.tahun}
+                      </span>
+                    </div>
+                    <div className="font-mono-tabular mt-0.5 text-[11px] text-slate-600">
+                      {ds.studentCount} murid · {ds.resultCount} rekod markah
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {feedback && (
@@ -992,7 +1076,7 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
                 <span className="text-xs font-medium text-slate-600">
                   Skala Gred Aktif:{' '}
                   <strong className="text-[#0F2957]">
-                    {isLowerSecondaryFormClient(selectedStudent.tingkatan)
+                    {isLowerSecondaryFormClient(selectedStudentForm)
                       ? 'Menengah Rendah (A, B, C, D, E, F)'
                       : 'Menengah Atas SPM (A+ hingga G)'}
                   </strong>
@@ -1006,7 +1090,7 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
             >
               {students.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.nama} ({s.kelas} · {s.noIc})
+                  {s.nama} ({getStudentClassForExam(s)} · {s.noIc})
                 </option>
               ))}
             </select>
@@ -1072,7 +1156,7 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
                             next[idx] = {
                               ...next[idx],
                               markah: val,
-                              gred: calcAutoGrade(val, selectedStudent?.tingkatan) || next[idx].gred,
+                              gred: calcAutoGrade(val, selectedStudentForm) || next[idx].gred,
                             };
                             setEntries(next);
                           }}
@@ -1242,9 +1326,10 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {students
-                  .filter((s) => s.kelas === bulkClass)
+                  .filter((s) => getStudentClassForExam(s) === bulkClass)
                   .map((stu) => {
                     const mVal = bulkMarks[stu.id] || '';
+                    const stuForm = getStudentFormForExam(stu);
                     return (
                       <tr key={stu.id}>
                         <td className="px-4 py-2.5 font-medium text-slate-900">{stu.nama}</td>
@@ -1260,7 +1345,7 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
                           />
                         </td>
                         <td className="font-mono-tabular px-4 py-2.5 font-bold text-[#0F2957]">
-                          {calcAutoGrade(mVal, stu.tingkatan) || '—'}
+                          {calcAutoGrade(mVal, stuForm) || '—'}
                         </td>
                       </tr>
                     );

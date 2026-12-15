@@ -1,5 +1,6 @@
 import crypto from 'crypto';
-import type { DatabaseSchema, StudentRecord } from '../src/types';
+import type { DatabaseSchema, StudentExamProfile, StudentRecord } from '../src/types';
+import { getExamKey } from './db';
 import { computeGradeFromScale, getGradeScaleForStudent } from './seed';
 
 /**
@@ -373,6 +374,10 @@ export function importCsvIntoDatabase(
   let skippedRows = 0;
   const syncedStudentIdSet = new Set<string>();
 
+  const cleanTahun = String(tahun).trim();
+  const cleanExam = String(jenisPeperiksaan).trim().toUpperCase();
+  const examKey = getExamKey(cleanTahun, cleanExam);
+
   for (let r = 1; r < parsedRows.length; r++) {
     const row = parsedRows[r];
     const rawName = (row[colIdx.nama] || '').trim();
@@ -388,50 +393,10 @@ export function importCsvIntoDatabase(
     const tingkatan = inferTingkatanFromKelas(kelas);
     const pakej = inferPakejFromKelas(kelas);
     const emelDelima = colIdx.emel !== -1 ? (row[colIdx.emel] || '').trim() : '';
-
-    let student: StudentRecord | undefined = db.MURID.find(
-      (m) => normalizeIcLocal(m.noIc) === rawIc
-    );
-    if (!student) {
-      student = {
-        id: `stu-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
-        idMurid: colIdx.idMurid !== -1 && row[colIdx.idMurid] ? row[colIdx.idMurid] : `CSV-${r}`,
-        nama: rawName.toUpperCase(),
-        noIc: rawIc,
-        tingkatan,
-        kelas,
-        pakej,
-        emelDelima,
-        guruKelas: colIdx.guruKelas !== -1 ? row[colIdx.guruKelas] || '' : '',
-        kelasTahunDepan,
-        isDummy: Boolean(markAsDummy),
-      };
-      db.MURID.push(student);
-      importedStudents++;
-    } else {
-      student.nama = rawName.toUpperCase();
-      student.kelas = kelas || student.kelas;
-      student.tingkatan = tingkatan;
-      student.pakej = pakej;
-      if (colIdx.idMurid !== -1 && row[colIdx.idMurid]) {
-        student.idMurid = row[colIdx.idMurid].trim();
-      }
-      if (emelDelima) {
-        student.emelDelima = emelDelima;
-      }
-      if (colIdx.guruKelas !== -1 && row[colIdx.guruKelas]) {
-        student.guruKelas = row[colIdx.guruKelas];
-      }
-      if (kelasTahunDepan) {
-        student.kelasTahunDepan = kelasTahunDepan;
-      }
-      if (markAsDummy !== undefined) {
-        student.isDummy = Boolean(markAsDummy);
-      }
-      updatedStudents++;
-    }
-
-    syncedStudentIdSet.add(student.id);
+    const guruKelas = colIdx.guruKelas !== -1 ? (row[colIdx.guruKelas] || '').trim() : '';
+    const rowIdMurid =
+      colIdx.idMurid !== -1 && row[colIdx.idMurid] ? row[colIdx.idMurid].trim() : `CSV-${r}`;
+    const upperName = rawName.toUpperCase();
 
     const ulasanGuru = colIdx.ulasan !== -1 ? row[colIdx.ulasan] || '' : '';
     const kehadiran = colIdx.kehadiran !== -1 ? row[colIdx.kehadiran] || '' : '';
@@ -452,6 +417,81 @@ export function importCsvIntoDatabase(
     const kedudukanTingkatan =
       colIdx.kedudukanTingkatan !== -1 ? (row[colIdx.kedudukanTingkatan] || '').trim() : '';
 
+    let student: StudentRecord | undefined = db.MURID.find(
+      (m) => normalizeIcLocal(m.noIc) === rawIc
+    );
+
+    const existingExamProfile = student?.examProfiles?.[examKey];
+    const nextExamProfile: StudentExamProfile = {
+      tahun: cleanTahun,
+      jenisPeperiksaan: cleanExam,
+      idMurid: rowIdMurid || existingExamProfile?.idMurid,
+      nama: upperName,
+      tingkatan,
+      kelas: kelas || existingExamProfile?.kelas || 'UMUM',
+      pakej,
+      emelDelima: emelDelima || existingExamProfile?.emelDelima || '',
+      guruKelas: guruKelas || existingExamProfile?.guruKelas || '',
+      kelasTahunDepan: kelasTahunDepan || existingExamProfile?.kelasTahunDepan || '',
+      kedudukanKelas: kedudukanKelas || existingExamProfile?.kedudukanKelas || '',
+      kedudukanTingkatan: kedudukanTingkatan || existingExamProfile?.kedudukanTingkatan || '',
+      kehadiran: kehadiran || existingExamProfile?.kehadiran || '',
+      jumlahHariTidakHadir:
+        jumlahHariTidakHadir !== ''
+          ? jumlahHariTidakHadir
+          : existingExamProfile?.jumlahHariTidakHadir || '',
+      ulasanGuru: ulasanGuru || existingExamProfile?.ulasanGuru || '',
+      updatedAt: now,
+    };
+
+    if (!student) {
+      student = {
+        id: `stu-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+        idMurid: rowIdMurid,
+        nama: upperName,
+        noIc: rawIc,
+        tingkatan,
+        kelas,
+        pakej,
+        emelDelima,
+        guruKelas,
+        kelasTahunDepan,
+        examProfiles: {
+          [examKey]: nextExamProfile,
+        },
+        isDummy: Boolean(markAsDummy),
+      };
+      db.MURID.push(student);
+      importedStudents++;
+    } else {
+      student.nama = upperName;
+      student.kelas = kelas || student.kelas;
+      student.tingkatan = tingkatan;
+      student.pakej = pakej;
+      if (colIdx.idMurid !== -1 && row[colIdx.idMurid]) {
+        student.idMurid = rowIdMurid;
+      }
+      if (emelDelima) {
+        student.emelDelima = emelDelima;
+      }
+      if (guruKelas) {
+        student.guruKelas = guruKelas;
+      }
+      if (kelasTahunDepan) {
+        student.kelasTahunDepan = kelasTahunDepan;
+      }
+      student.examProfiles = {
+        ...(student.examProfiles || {}),
+        [examKey]: nextExamProfile,
+      };
+      if (markAsDummy !== undefined) {
+        student.isDummy = Boolean(markAsDummy);
+      }
+      updatedStudents++;
+    }
+
+    syncedStudentIdSet.add(student.id);
+
     for (const sc of subjectCols) {
       const rawMark = (row[sc.markCol] || '').trim();
       if (rawMark === '') continue;
@@ -470,8 +510,8 @@ export function importCsvIntoDatabase(
       const existingIdx = db.KEPUTUSAN.findIndex(
         (k) =>
           k.muridId === student!.id &&
-          k.tahun === String(tahun) &&
-          k.jenisPeperiksaan.toUpperCase() === String(jenisPeperiksaan).toUpperCase() &&
+          k.tahun === cleanTahun &&
+          k.jenisPeperiksaan.toUpperCase() === cleanExam &&
           k.subjekKod === sc.kod
       );
 
@@ -480,6 +520,13 @@ export function importCsvIntoDatabase(
           ...db.KEPUTUSAN[existingIdx],
           markah,
           gred,
+          idMurid: nextExamProfile.idMurid,
+          namaMurid: nextExamProfile.nama,
+          tingkatan: nextExamProfile.tingkatan,
+          kelas: nextExamProfile.kelas,
+          pakej: nextExamProfile.pakej,
+          emelDelima: nextExamProfile.emelDelima,
+          guruKelas: nextExamProfile.guruKelas,
           ulasanGuru,
           kehadiran,
           jumlahHariTidakHadir,
@@ -492,12 +539,19 @@ export function importCsvIntoDatabase(
         db.KEPUTUSAN.push({
           id: `res-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
           muridId: student.id,
-          tahun: String(tahun),
-          jenisPeperiksaan: String(jenisPeperiksaan).toUpperCase(),
+          tahun: cleanTahun,
+          jenisPeperiksaan: cleanExam,
           subjekKod: sc.kod,
           subjekNama: sc.nama,
           markah,
           gred,
+          idMurid: nextExamProfile.idMurid,
+          namaMurid: nextExamProfile.nama,
+          tingkatan: nextExamProfile.tingkatan,
+          kelas: nextExamProfile.kelas,
+          pakej: nextExamProfile.pakej,
+          emelDelima: nextExamProfile.emelDelima,
+          guruKelas: nextExamProfile.guruKelas,
           ulasanGuru,
           kehadiran,
           jumlahHariTidakHadir,

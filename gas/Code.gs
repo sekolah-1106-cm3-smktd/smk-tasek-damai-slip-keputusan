@@ -127,7 +127,7 @@ function getOrCreateFolder_(parentFolder, name) {
 function ensureSheetsAndSeed_(ss) {
   var schemas = {};
   schemas[SHEET_NAMES.MURID] = ['ID', 'ID_MURID', 'NAMA', 'NO_IC', 'TINGKATAN', 'KELAS', 'PAKEJ', 'GURU_KELAS', 'DATA_UJIAN', 'EMEL_DELIMA', 'KELAS_TAHUN_DEPAN'];
-  schemas[SHEET_NAMES.KEPUTUSAN] = ['ID', 'MURID_ID', 'TAHUN', 'JENIS_PEPERIKSAAN', 'KOD_SUBJEK', 'NAMA_SUBJEK', 'MARKAH', 'GRED', 'ULASAN_GURU', 'KEHADIRAN', 'DIKEMAS_KINI', 'KEDUDUKAN_KELAS', 'KEDUDUKAN_TINGKATAN', 'JUMLAH_HARI_TIDAK_HADIR', 'KELAS_TAHUN_DEPAN'];
+  schemas[SHEET_NAMES.KEPUTUSAN] = ['ID', 'MURID_ID', 'TAHUN', 'JENIS_PEPERIKSAAN', 'KOD_SUBJEK', 'NAMA_SUBJEK', 'MARKAH', 'GRED', 'ULASAN_GURU', 'KEHADIRAN', 'DIKEMAS_KINI', 'KEDUDUKAN_KELAS', 'KEDUDUKAN_TINGKATAN', 'JUMLAH_HARI_TIDAK_HADIR', 'KELAS_TAHUN_DEPAN', 'TINGKATAN_PEPERIKSAAN', 'KELAS_PEPERIKSAAN', 'NAMA_PEPERIKSAAN', 'PAKEJ_PEPERIKSAAN', 'EMEL_DELIMA_PEPERIKSAAN', 'GURU_KELAS_PEPERIKSAAN'];
   schemas[SHEET_NAMES.SUBJEK] = ['KOD', 'NAMA_SUBJEK', 'KATEGORI', 'AKTIF'];
   schemas[SHEET_NAMES.TETAPAN] = ['KUNCI', 'NILAI'];
   schemas[SHEET_NAMES.PENTADBIR] = ['ID', 'USERNAME', 'NAMA', 'EMEL', 'PERANAN', 'HASH_KATA_LALUAN', 'SALT', 'TARIKH_CIPTA'];
@@ -247,23 +247,30 @@ function seedDummyData_(ss) {
     ['stu-12', '2026', 'UPSA', [['BM', 'Bahasa Melayu', 64], ['BI', 'Bahasa Inggeris', 59], ['MAT', 'Matematik', 66], ['ABM', 'Amalan Bahasa Melayu', 78], ['PI', 'Pendidikan Islam', 75], ['PSV', 'Pendidikan Seni Visual', 81]], '1 / 22', '1 / 22', '1']
   ];
 
-  var muridTingkatanMap = {};
+  var muridMetaMap = {};
   muridList.forEach(function(m) {
-    muridTingkatanMap[m[0]] = m[4];
+    muridMetaMap[m[0]] = { nama: m[2], tingkatan: m[4], kelas: m[5], pakej: m[6], guruKelas: m[7], emelDelima: m[9] };
   });
 
   var keputRows = [];
   var counter = 1;
   sampleScores.forEach(function(item) {
     var mId = item[0], thn = item[1], exm = item[2], subs = item[3], kedKelas = item[4], kedTing = item[5], tidakHadir = item[6];
-    var mTingkatan = muridTingkatanMap[mId] || 'Tingkatan 5';
+    var mMeta = muridMetaMap[mId] || { nama: '', tingkatan: 'Tingkatan 5', kelas: '', pakej: '', guruKelas: '', emelDelima: '' };
+    var mTingkatan = mMeta.tingkatan || 'Tingkatan 5';
     subs.forEach(function(s) {
-      keputRows.push(['res-' + counter++, mId, thn, exm, s[0], s[1], s[2], kiraGredMengikutTingkatan_(s[2], mTingkatan, ss), 'Teruskan usaha dengan lebih gigih.', '134/136', nowIso, kedKelas, kedTing, tidakHadir, '']);
+      keputRows.push([
+        'res-' + counter++, mId, thn, exm, s[0], s[1], s[2],
+        kiraGredMengikutTingkatan_(s[2], mTingkatan, ss),
+        'Teruskan usaha dengan lebih gigih.', '134/136', nowIso,
+        kedKelas, kedTing, tidakHadir, '',
+        mMeta.tingkatan, mMeta.kelas, mMeta.nama, mMeta.pakej, mMeta.emelDelima, mMeta.guruKelas
+      ]);
     });
   });
 
   var keputSheet = ss.getSheetByName(SHEET_NAMES.KEPUTUSAN);
-  keputSheet.getRange(2, 1, keputRows.length, 15).setValues(keputRows);
+  keputSheet.getRange(2, 1, keputRows.length, 21).setValues(keputRows);
 
   logAktiviti_(ss, 'Sistem Awal', 'INISIALISASI', 'Struktur folder Drive & helaian Google Sheets dijana bersama 12 rekod murid ujian.');
 }
@@ -423,6 +430,41 @@ function semakKeputusanMurid(tahun, jenisPeperiksaan, noIc) {
   var idxTidakHadir = keputHeaders.indexOf('JUMLAH_HARI_TIDAK_HADIR');
   if (idxTidakHadir === -1) idxTidakHadir = 13;
   var idxKeputNextClass = keputHeaders.indexOf('KELAS_TAHUN_DEPAN');
+  var idxKeputTing = keputHeaders.indexOf('TINGKATAN_PEPERIKSAAN');
+  var idxKeputKelas = keputHeaders.indexOf('KELAS_PEPERIKSAAN');
+  var idxKeputNama = keputHeaders.indexOf('NAMA_PEPERIKSAAN');
+  var idxKeputEmel = keputHeaders.indexOf('EMEL_DELIMA_PEPERIKSAAN');
+  var idxKeputGuru = keputHeaders.indexOf('GURU_KELAS_PEPERIKSAAN');
+
+  var matchingKeputRows = [];
+  for (var j = 1; j < keputRows.length; j++) {
+    if (
+      String(keputRows[j][1]) === String(student.id) &&
+      String(keputRows[j][2]) === String(tahun) &&
+      String(keputRows[j][3]).toUpperCase() === String(jenisPeperiksaan).toUpperCase()
+    ) {
+      matchingKeputRows.push(keputRows[j]);
+    }
+  }
+
+  if (matchingKeputRows.length === 0) {
+    throw new Error('Rekod keputusan bagi kombinasi Tahun, Jenis Peperiksaan dan No. Kad Pengenalan tersebut tidak dijumpai.');
+  }
+
+  var examNama = student.nama;
+  var examTingkatan = student.tingkatan;
+  var examKelas = student.kelas;
+  var examEmel = student.emelDelima;
+  var examGuru = student.guruKelas;
+  for (var er = 0; er < matchingKeputRows.length; er++) {
+    var rowSnap = matchingKeputRows[er];
+    if (idxKeputNama !== -1 && rowSnap[idxKeputNama]) examNama = String(rowSnap[idxKeputNama]).trim();
+    if (idxKeputTing !== -1 && rowSnap[idxKeputTing]) examTingkatan = String(rowSnap[idxKeputTing]).trim();
+    if (idxKeputKelas !== -1 && rowSnap[idxKeputKelas]) examKelas = String(rowSnap[idxKeputKelas]).trim();
+    if (idxKeputEmel !== -1 && rowSnap[idxKeputEmel]) examEmel = String(rowSnap[idxKeputEmel]).trim();
+    if (idxKeputGuru !== -1 && rowSnap[idxKeputGuru]) examGuru = String(rowSnap[idxKeputGuru]).trim();
+    if (examTingkatan !== student.tingkatan || examKelas !== student.kelas) break;
+  }
 
   var keputusan = [];
   var jumlahMarkah = 0;
@@ -436,68 +478,59 @@ function semakKeputusanMurid(tahun, jenisPeperiksaan, noIc) {
   var jumlahHariTidakHadir = '';
   var kelasTahunDepan = '';
 
-  var activeLowerScale = isLowerSecondaryGas_(student.tingkatan) ? getLowerScaleFromSheet_(ss) : null;
+  var activeLowerScale = isLowerSecondaryGas_(examTingkatan) ? getLowerScaleFromSheet_(ss) : null;
 
-  for (var j = 1; j < keputRows.length; j++) {
-    if (
-      String(keputRows[j][1]) === String(student.id) &&
-      String(keputRows[j][2]) === String(tahun) &&
-      String(keputRows[j][3]).toUpperCase() === String(jenisPeperiksaan).toUpperCase()
-    ) {
-      var markah = keputRows[j][6];
-      var gred = String(keputRows[j][7] || kiraGredMengikutTingkatan_(markah, student.tingkatan, ss)).toUpperCase();
-      var isLulus = markah !== 'TH' && gred !== 'F' && gred !== 'G' && gred !== 'TH';
-      if (activeLowerScale && markah !== 'TH' && gred !== 'TH') {
-        for (var rIdx = 0; rIdx < activeLowerScale.length; rIdx++) {
-          if (String(activeLowerScale[rIdx].gred).toUpperCase() === gred) {
-            isLulus = Boolean(activeLowerScale[rIdx].lulus);
-            break;
-          }
+  for (var mIdx = 0; mIdx < matchingKeputRows.length; mIdx++) {
+    var kRow = matchingKeputRows[mIdx];
+    var markah = kRow[6];
+    var gred = String(kRow[7] || kiraGredMengikutTingkatan_(markah, examTingkatan, ss)).toUpperCase();
+    var isLulus = markah !== 'TH' && gred !== 'F' && gred !== 'G' && gred !== 'TH';
+    if (activeLowerScale && markah !== 'TH' && gred !== 'TH') {
+      for (var rIdx = 0; rIdx < activeLowerScale.length; rIdx++) {
+        if (String(activeLowerScale[rIdx].gred).toUpperCase() === gred) {
+          isLulus = Boolean(activeLowerScale[rIdx].lulus);
+          break;
         }
       }
-      if (isLulus) lulus++; else gagal++;
-      if (markah !== 'TH' && !isNaN(Number(markah))) {
-        jumlahMarkah += Number(markah);
-        kiraMarkah++;
-      }
-      if (!ulasan && keputRows[j][8]) ulasan = keputRows[j][8];
-      if (!kehadiran && keputRows[j][9]) kehadiran = keputRows[j][9];
-      if (!kedudukanKelas && keputRows[j][idxKedKelas]) kedudukanKelas = String(keputRows[j][idxKedKelas]);
-      if (!kedudukanTingkatan && keputRows[j][idxKedTing]) kedudukanTingkatan = String(keputRows[j][idxKedTing]);
-      if (jumlahHariTidakHadir === '' && keputRows[j][idxTidakHadir] !== '' && keputRows[j][idxTidakHadir] !== undefined) {
-        jumlahHariTidakHadir = String(keputRows[j][idxTidakHadir]);
-      }
-      if (!kelasTahunDepan && idxKeputNextClass !== -1 && keputRows[j][idxKeputNextClass]) {
-        kelasTahunDepan = String(keputRows[j][idxKeputNextClass]).trim();
-      }
-
-      keputusan.push({
-        bil: keputusan.length + 1,
-        kod: keputRows[j][4],
-        mataPelajaran: keputRows[j][5],
-        markah: markah,
-        gred: gred,
-        lulus: isLulus
-      });
     }
-  }
+    if (isLulus) lulus++; else gagal++;
+    if (markah !== 'TH' && !isNaN(Number(markah))) {
+      jumlahMarkah += Number(markah);
+      kiraMarkah++;
+    }
+    if (!ulasan && kRow[8]) ulasan = kRow[8];
+    if (!kehadiran && kRow[9]) kehadiran = kRow[9];
+    if (!kedudukanKelas && kRow[idxKedKelas]) kedudukanKelas = String(kRow[idxKedKelas]);
+    if (!kedudukanTingkatan && kRow[idxKedTing]) kedudukanTingkatan = String(kRow[idxKedTing]);
+    if (jumlahHariTidakHadir === '' && kRow[idxTidakHadir] !== '' && kRow[idxTidakHadir] !== undefined) {
+      jumlahHariTidakHadir = String(kRow[idxTidakHadir]);
+    }
+    if (!kelasTahunDepan && idxKeputNextClass !== -1 && kRow[idxKeputNextClass]) {
+      kelasTahunDepan = String(kRow[idxKeputNextClass]).trim();
+    }
 
-  if (keputusan.length === 0) {
-    throw new Error('Rekod keputusan bagi kombinasi Tahun, Jenis Peperiksaan dan No. Kad Pengenalan tersebut tidak dijumpai.');
+    keputusan.push({
+      bil: keputusan.length + 1,
+      kod: kRow[4],
+      mataPelajaran: kRow[5],
+      markah: markah,
+      gred: gred,
+      lulus: isLulus
+    });
   }
 
   var purata = kiraMarkah > 0 ? Number((jumlahMarkah / kiraMarkah).toFixed(2)) : 0;
   return {
     maklumatMurid: {
-      nama: student.nama,
+      nama: examNama,
       noIcBertopeng: student.noIcBertopeng,
-      tingkatan: student.tingkatan,
-      kelas: student.kelas,
+      tingkatan: examTingkatan,
+      kelas: examKelas,
       kelasTahunDepan: kelasTahunDepan || student.kelasTahunDepan || '',
       namaPeperiksaan: jenisPeperiksaan,
       tahunPeperiksaan: tahun,
-      emelDelima: student.emelDelima,
-      guruKelas: student.guruKelas,
+      emelDelima: examEmel,
+      guruKelas: examGuru,
       kehadiran: kehadiran,
       jumlahHariTidakHadir: jumlahHariTidakHadir,
       kedudukanKelas: kedudukanKelas,
@@ -1106,8 +1139,19 @@ function importCsvTextIntoSheets_(ss, csvText, tahun, jenisPeperiksaan, adminNam
         keputVals[rIdx][12] = kedTing;
         keputVals[rIdx][13] = tidakHadir;
         if (kelasTahunDepan) keputVals[rIdx][14] = kelasTahunDepan;
+        keputVals[rIdx][15] = tingkatan;
+        keputVals[rIdx][16] = kelas;
+        keputVals[rIdx][17] = rawName.toUpperCase();
+        keputVals[rIdx][18] = pakej;
+        if (emelDelima) keputVals[rIdx][19] = emelDelima;
+        if (guruKelas) keputVals[rIdx][20] = guruKelas;
       } else {
-        keputVals.push(['res-csv-' + new Date().getTime() + '-' + keputVals.length, stuId, tahun, jenisPeperiksaan.toUpperCase(), sc.kod, sc.nama, markahVal, gredVal, ulasan, kehadiran, nowIso, kedKelas, kedTing, tidakHadir, kelasTahunDepan]);
+        keputVals.push([
+          'res-csv-' + new Date().getTime() + '-' + keputVals.length,
+          stuId, tahun, jenisPeperiksaan.toUpperCase(), sc.kod, sc.nama, markahVal, gredVal,
+          ulasan, kehadiran, nowIso, kedKelas, kedTing, tidakHadir, kelasTahunDepan,
+          tingkatan, kelas, rawName.toUpperCase(), pakej, emelDelima, guruKelas
+        ]);
         resKeyToIndex[rKey] = keputVals.length - 1;
       }
       importedResults++;
@@ -1118,14 +1162,14 @@ function importCsvTextIntoSheets_(ss, csvText, tahun, jenisPeperiksaan, adminNam
     while (muridVals[mr].length < 11) muridVals[mr].push('');
   }
   for (var kr = 0; kr < keputVals.length; kr++) {
-    while (keputVals[kr].length < 15) keputVals[kr].push('');
+    while (keputVals[kr].length < 21) keputVals[kr].push('');
   }
 
   if (muridVals.length > 1) {
     muridSheet.getRange(1, 1, muridVals.length, 11).setValues(muridVals);
   }
   if (keputVals.length > 1) {
-    keputSheet.getRange(1, 1, keputVals.length, 15).setValues(keputVals);
+    keputSheet.getRange(1, 1, keputVals.length, 21).setValues(keputVals);
   }
 
   var totalValid = Object.keys(validIcSet).length;
@@ -1162,11 +1206,16 @@ function syncExternalPayload_(payload) {
   }
   if (Array.isArray(payload.KEPUTUSAN)) {
     var kSheet = ss.getSheetByName(SHEET_NAMES.KEPUTUSAN);
-    kSheet.getRange(2, 1, Math.max(1, kSheet.getLastRow()), 15).clearContent();
+    kSheet.getRange(2, 1, Math.max(1, kSheet.getLastRow()), 21).clearContent();
     var kRows = payload.KEPUTUSAN.map(function(k) {
-      return [k.id, k.muridId, k.tahun, k.jenisPeperiksaan, k.subjekKod, k.subjekNama, k.markah, k.gred, k.ulasanGuru || '', k.kehadiran || '', k.updatedAt, k.kedudukanKelas || '', k.kedudukanTingkatan || '', k.jumlahHariTidakHadir || '', k.kelasTahunDepan || ''];
+      return [
+        k.id, k.muridId, k.tahun, k.jenisPeperiksaan, k.subjekKod, k.subjekNama, k.markah, k.gred,
+        k.ulasanGuru || '', k.kehadiran || '', k.updatedAt, k.kedudukanKelas || '',
+        k.kedudukanTingkatan || '', k.jumlahHariTidakHadir || '', k.kelasTahunDepan || '',
+        k.tingkatan || '', k.kelas || '', k.namaMurid || '', k.pakej || '', k.emelDelima || '', k.guruKelas || ''
+      ];
     });
-    if (kRows.length > 0) kSheet.getRange(2, 1, kRows.length, 15).setValues(kRows);
+    if (kRows.length > 0) kSheet.getRange(2, 1, kRows.length, 21).setValues(kRows);
   }
   if (payload.TETAPAN && Array.isArray(payload.TETAPAN.skalaGredMenengahRendah)) {
     saveLowerScaleToSheet_(ss, payload.TETAPAN.skalaGredMenengahRendah);

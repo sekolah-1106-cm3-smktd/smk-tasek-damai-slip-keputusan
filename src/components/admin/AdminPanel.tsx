@@ -14,7 +14,9 @@ import type {
   ActivityLogRecord,
   AdminStats,
   AdminUserRecord,
+  ExamDatasetSummary,
   PortalSettings,
+  StudentExamRef,
   StudentRecord,
   StudentSlipResponse,
   SubjectRecord,
@@ -36,6 +38,8 @@ type AdminTab = 'murid' | 'keputusan' | 'slip' | 'laporan' | 'tetapan';
 interface DashboardPayload {
   stats: AdminStats;
   students: StudentRecord[];
+  studentExams?: Record<string, StudentExamRef[]>;
+  examDatasetSummaries?: ExamDatasetSummary[];
   subjects: SubjectRecord[];
   settings: PortalSettings;
   admins: Array<Omit<AdminUserRecord, 'passwordHash' | 'passwordSalt'>>;
@@ -310,12 +314,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onConfigUpdated }) => {
         {tab === 'murid' && (
           <AdminStudentsTab
             students={dashboard.students}
+            studentExams={dashboard.studentExams || {}}
+            examList={dashboard.examDatasetSummaries || []}
             token={token}
             onRefresh={loadDashboard}
-            onViewSlip={(stu) => {
+            onViewSlip={(stu, targetTahun, targetExam) => {
+              const useTahun = targetTahun || slipTahun;
+              const useExam = targetExam || slipExam;
               setSlipStudentId(stu.id);
+              setSlipTahun(useTahun);
+              setSlipExam(useExam);
               setTab('slip');
-              handleGenerateIndividualSlip(stu.id, slipTahun, slipExam, true);
+              handleGenerateIndividualSlip(stu.id, useTahun, useExam, !(targetTahun && targetExam));
             }}
           />
         )}
@@ -325,6 +335,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onConfigUpdated }) => {
             students={dashboard.students}
             subjects={dashboard.subjects}
             settings={dashboard.settings}
+            examDatasetSummaries={dashboard.examDatasetSummaries || []}
             token={token}
             onRefresh={loadDashboard}
             onOpenSlip={(studentId, targetTahun, targetExam) => {
