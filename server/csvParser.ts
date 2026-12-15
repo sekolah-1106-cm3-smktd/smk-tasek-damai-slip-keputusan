@@ -367,7 +367,13 @@ export function importCsvIntoDatabase(
     }
   }
 
-  const normalizeIcLocal = (raw: string) => raw.replace(/[\s-]/g, '').trim();
+  const normalizeIcLocal = (raw: string) => {
+    const digits = raw.replace(/^'+/, '').replace(/[\s-]/g, '').trim();
+    if (/^\d{11}$/.test(digits)) {
+      return `0${digits}`;
+    }
+    return digits;
+  };
   let importedStudents = 0;
   let updatedStudents = 0;
   let importedResults = 0;

@@ -94,6 +94,10 @@ export function loadDatabase(): DatabaseSchema {
             return r;
           });
         }
+        if (!parsed.TETAPAN.gasWebAppUrl) {
+          const envGas = getEnvGasWebAppUrl();
+          if (envGas) parsed.TETAPAN.gasWebAppUrl = envGas;
+        }
         cachedDb = parsed;
         return cachedDb;
       }
@@ -103,6 +107,10 @@ export function loadDatabase(): DatabaseSchema {
   }
 
   cachedDb = createInitialSeedDatabase();
+  const envGas = getEnvGasWebAppUrl();
+  if (envGas) {
+    cachedDb.TETAPAN.gasWebAppUrl = envGas;
+  }
   saveDatabase(cachedDb);
   return cachedDb;
 }
@@ -112,7 +120,14 @@ export function saveDatabase(db: DatabaseSchema): void {
   db.TETAPAN.lastUpdated = new Date().toISOString();
   cachedDb = db;
   const tmpFile = `${DB_FILE}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), 'utf-8');
+  const jsonContent = JSON.stringify(db, null, 2);
+  const fd = fs.openSync(tmpFile, 'w');
+  try {
+    fs.writeFileSync(fd, jsonContent, 'utf-8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
   fs.renameSync(tmpFile, DB_FILE);
 }
 
@@ -695,6 +710,276 @@ export function validateGasWebAppUrl(url: string): boolean {
     return host === 'script.google.com' || host === 'script.googleusercontent.com';
   } catch {
     return false;
+  }
+}
+
+export function getEnvGasWebAppUrl(): string {
+  const raw = (process.env.GAS_WEB_APP_URL || '').trim();
+  if (!raw || !validateGasWebAppUrl(raw)) return '';
+  return raw;
+}
+
+export function getEffectiveGasWebAppUrl(db: DatabaseSchema): string {
+  const saved = (db.TETAPAN.gasWebAppUrl || '').trim();
+  if (saved && validateGasWebAppUrl(saved)) return saved;
+  return getEnvGasWebAppUrl();
+}
+
+export function hasCustomDatabaseData(db: DatabaseSchema): boolean {
+  const hasRealStudent = db.MURID.some((m) => !m.isDummy);
+  const hasExtraStudents = db.MURID.length > 12;
+  const hasExamProfiles = db.MURID.some(
+    (m) => m.examProfiles && Object.keys(m.examProfiles).length > 0
+  );
+  const hasCsvLinks = (db.TETAPAN.csvDriveLinks || []).length > 0;
+  const hasCustomResults = db.KEPUTUSAN.some((r) => !/^res-\d+$/.test(r.id));
+  return hasRealStudent || hasExtraStudents || hasExamProfiles || hasCsvLinks || hasCustomResults;
+}
+
+export function restoreDatabaseFromPayload(
+  rawPayload: unknown,
+  adminNama: string,
+  options?: { sourceLabel?: string; preserveCurrentAdmins?: boolean }
+): { studentCount: number; resultCount: number; examDatasetCount: number } {
+  if (!rawPayload || typeof rawPayload !== 'object') {
+    throw new Error('Format fail sandaran tidak sah (bukan objek JSON).');
+  }
+  const candidate = rawPayload as Partial<DatabaseSchema>;
+  if (!Array.isArray(candidate.MURID) || !Array.isArray(candidate.KEPUTUSAN)) {
+    throw new Error('Fail sandaran tidak lengkap: senarai MURID dan KEPUTUSAN diperlukan.');
+  }
+
+  const currentDb = loadDatabase();
+  if (hasCustomDatabaseData(currentDb)) {
+    try {
+      ensureDirs();
+      const safeTimestamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const prePath = path.join(BACKUP_DIR, `PRA_PEMULIHAN_${safeTimestamp}.json`);
+      fs.writeFileSync(prePath, JSON.stringify(currentDb, null, 2), 'utf-8');
+    } catch {
+      // Non-fatal if pre-restore backup fails
+    }
+  }
+
+  const normalizeRestoredIc = (raw: string) => {
+    const digits = String(raw || '').replace(/^'+/, '').replace(/[\s-]/g, '').trim();
+    return /^\d{11}$/.test(digits) ? `0${digits}` : digits;
+  };
+
+  const normalizedStudents: StudentRecord[] = candidate.MURID.filter(
+    (m): m is StudentRecord => Boolean(m && typeof m === 'object' && m.id && m.nama)
+  ).map((m) => ({
+    ...m,
+    id: String(m.id),
+    idMurid: String(m.idMurid || ''),
+    nama: String(m.nama).trim().toUpperCase(),
+    noIc: normalizeRestoredIc(m.noIc),
+    tingkatan: String(m.tingkatan || 'Tingkatan 5').trim(),
+    kelas: String(m.kelas || 'UMUM').trim().toUpperCase(),
+    pakej: String(m.pakej || 'Aliran Umum').trim(),
+    emelDelima: m.emelDelima ? String(m.emelDelima).trim() : '',
+    guruKelas: m.guruKelas ? String(m.guruKelas).trim() : '',
+    kelasTahunDepan: m.kelasTahunDepan ? String(m.kelasTahunDepan).trim().toUpperCase() : '',
+    isDummy: Boolean(m.isDummy),
+  }));
+
+  const validStudentIds = new Set(normalizedStudents.map((s) => s.id));
+  const normalizedResults: ResultRecord[] = candidate.KEPUTUSAN.filter(
+    (r): r is ResultRecord =>
+      Boolean(r && typeof r === 'object' && r.id && r.muridId && validStudentIds.has(String(r.muridId)))
+  ).map((r) => ({
+    ...r,
+    id: String(r.id),
+    muridId: String(r.muridId),
+    tahun: String(r.tahun || '2026').trim(),
+    jenisPeperiksaan: String(r.jenisPeperiksaan || 'UASA').trim().toUpperCase(),
+    subjekKod: String(r.subjekKod || '').trim().toUpperCase(),
+    subjekNama: String(r.subjekNama || r.subjekKod || '').trim(),
+    markah:
+      r.markah === 'TH' || String(r.markah).toUpperCase() === 'TH'
+        ? 'TH'
+        : Math.max(0, Math.min(100, Math.round(Number(r.markah) || 0))),
+    gred: String(r.gred || '').trim().toUpperCase(),
+    updatedAt: r.updatedAt || new Date().toISOString(),
+  }));
+
+  const incomingSettings =
+    candidate.TETAPAN && typeof candidate.TETAPAN === 'object' ? candidate.TETAPAN : ({} as Partial<PortalSettings>);
+  const resolvedGasUrl =
+    (incomingSettings.gasWebAppUrl && validateGasWebAppUrl(incomingSettings.gasWebAppUrl)
+      ? incomingSettings.gasWebAppUrl
+      : '') ||
+    currentDb.TETAPAN.gasWebAppUrl ||
+    getEnvGasWebAppUrl();
+
+  const nextSettings: PortalSettings = {
+    namaSekolah: incomingSettings.namaSekolah || currentDb.TETAPAN.namaSekolah,
+    alamatSekolah: incomingSettings.alamatSekolah || currentDb.TETAPAN.alamatSekolah,
+    logoUrl: incomingSettings.logoUrl || currentDb.TETAPAN.logoUrl,
+    senaraiTahun:
+      Array.isArray(incomingSettings.senaraiTahun) && incomingSettings.senaraiTahun.length > 0
+        ? incomingSettings.senaraiTahun.map((y) => String(y).trim()).filter(Boolean)
+        : currentDb.TETAPAN.senaraiTahun,
+    senaraiPeperiksaan:
+      Array.isArray(incomingSettings.senaraiPeperiksaan) && incomingSettings.senaraiPeperiksaan.length > 0
+        ? incomingSettings.senaraiPeperiksaan
+        : currentDb.TETAPAN.senaraiPeperiksaan,
+    skalaGred:
+      Array.isArray(incomingSettings.skalaGred) && incomingSettings.skalaGred.length > 0
+        ? incomingSettings.skalaGred
+        : currentDb.TETAPAN.skalaGred,
+    skalaGredMenengahRendah:
+      Array.isArray(incomingSettings.skalaGredMenengahRendah) &&
+      incomingSettings.skalaGredMenengahRendah.length > 0
+        ? incomingSettings.skalaGredMenengahRendah
+        : currentDb.TETAPAN.skalaGredMenengahRendah || DEFAULT_LOWER_SECONDARY_GRADE_SCALE,
+    gasWebAppUrl: resolvedGasUrl,
+    csvDriveLinks: Array.isArray(incomingSettings.csvDriveLinks)
+      ? incomingSettings.csvDriveLinks
+      : currentDb.TETAPAN.csvDriveLinks || [],
+    lastUpdated: new Date().toISOString(),
+  };
+
+  const nextSubjects =
+    Array.isArray(candidate.SUBJEK) && candidate.SUBJEK.length > 0 ? candidate.SUBJEK : currentDb.SUBJEK;
+
+  const preserveAdmins = options?.preserveCurrentAdmins !== false;
+  const nextAdmins =
+    preserveAdmins && currentDb.PENTADBIR.length > 0
+      ? currentDb.PENTADBIR
+      : Array.isArray(candidate.PENTADBIR) && candidate.PENTADBIR.length > 0
+      ? candidate.PENTADBIR
+      : currentDb.PENTADBIR;
+
+  const nextLogs = Array.isArray(candidate.LOG_AKTIVITI)
+    ? candidate.LOG_AKTIVITI.slice(0, 450)
+    : [...currentDb.LOG_AKTIVITI.slice(0, 450)];
+
+  const nextDb: DatabaseSchema = {
+    MURID: normalizedStudents,
+    KEPUTUSAN: normalizedResults,
+    SUBJEK: nextSubjects,
+    TETAPAN: nextSettings,
+    PENTADBIR: nextAdmins,
+    LOG_AKTIVITI: nextLogs,
+  };
+
+  const sourceLabel = options?.sourceLabel || 'Sandaran JSON';
+  appendLog(
+    nextDb,
+    adminNama,
+    'PULIH PANGKALAN DATA',
+    `Memulihkan ${normalizedStudents.length} murid dan ${normalizedResults.length} rekod markah daripada ${sourceLabel}.`
+  );
+  saveDatabase(nextDb);
+
+  const examDatasetCount = buildExamDatasetSummaries(nextDb).length;
+  return {
+    studentCount: normalizedStudents.length,
+    resultCount: normalizedResults.length,
+    examDatasetCount,
+  };
+}
+
+export async function syncDatabaseToGasIfConfigured(
+  db: DatabaseSchema
+): Promise<{ ok: boolean; skipped?: boolean; error?: string; response?: unknown }> {
+  const url = getEffectiveGasWebAppUrl(db);
+  if (!url) {
+    return { ok: false, skipped: true };
+  }
+
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(15000),
+      body: JSON.stringify({
+        action: 'syncFromPortal',
+        payload: {
+          MURID: db.MURID,
+          KEPUTUSAN: db.KEPUTUSAN,
+          SUBJEK: db.SUBJEK,
+          TETAPAN: db.TETAPAN,
+          LOG_AKTIVITI: db.LOG_AKTIVITI.slice(0, 50),
+        },
+      }),
+    });
+    const text = await response.text();
+    let parsed: any = {};
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = { raw: text.slice(0, 300) };
+    }
+    if (!response.ok || parsed?.ok === false) {
+      return {
+        ok: false,
+        error: parsed?.error || `Ralat HTTP ${response.status} daripada Google Apps Script.`,
+        response: parsed,
+      };
+    }
+    return { ok: true, response: parsed };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: err?.message || 'Gagal menghubungi Google Apps Script.',
+    };
+  }
+}
+
+export async function pullDatabaseFromGas(
+  adminNama: string
+): Promise<{ studentCount: number; resultCount: number; examDatasetCount: number }> {
+  const db = loadDatabase();
+  const url = getEffectiveGasWebAppUrl(db);
+  if (!url) {
+    throw new Error('URL Web App Google Apps Script belum dikonfigurasikan.');
+  }
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(20000),
+    body: JSON.stringify({ action: 'pullToPortal' }),
+  });
+
+  const text = await response.text();
+  let data: any = null;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error(
+      'Google Apps Script memulangkan respons bukan JSON. Pastikan anda telah mengemas kini dan Deploy semula Code.gs versi terkini.'
+    );
+  }
+
+  if (!response.ok || !data?.ok || !data?.payload) {
+    throw new Error(
+      data?.error ||
+        'Gagal menarik pangkalan data daripada Google Sheets. Pastikan Code.gs menyokong tindakan pullToPortal.'
+    );
+  }
+
+  return restoreDatabaseFromPayload(data.payload, adminNama, {
+    sourceLabel: 'Google Sheets (GAS)',
+    preserveCurrentAdmins: true,
+  });
+}
+
+export async function tryPullDatabaseFromGasOnBoot(): Promise<void> {
+  const db = loadDatabase();
+  if (hasCustomDatabaseData(db)) return;
+  const url = getEffectiveGasWebAppUrl(db);
+  if (!url) return;
+
+  try {
+    const summary = await pullDatabaseFromGas('Sistem Auto-Pulih');
+    console.log(
+      `Auto-pulih Google Sheets berjaya: ${summary.studentCount} murid, ${summary.resultCount} rekod keputusan.`
+    );
+  } catch (err: any) {
+    console.warn(`Auto-pulih Google Sheets dilangkau: ${err?.message || 'Ralat rangkaian'}`);
   }
 }
 

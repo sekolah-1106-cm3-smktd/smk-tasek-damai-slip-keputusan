@@ -20,17 +20,24 @@ import {
   getAdminStats,
   getBackupFilePath,
   getCustomLogoFile,
+  getEffectiveGasWebAppUrl,
+  getEnvGasWebAppUrl,
   getExamKey,
+  hasCustomDatabaseData,
   hashPassword,
   listBackupFiles,
   loadDatabase,
   normalizeIc,
+  pullDatabaseFromGas,
   resolveStudentForExam,
+  restoreDatabaseFromPayload,
   restoreDummySeedData,
   sanitizeAdminRecord,
   saveDatabase,
   saveUploadedLogo,
   signAdminToken,
+  syncDatabaseToGasIfConfigured,
+  tryPullDatabaseFromGasOnBoot,
   validateGasWebAppUrl,
   verifyAdminToken,
   verifyPassword,
@@ -76,10 +83,11 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  app.use(express.json({ limit: '10mb' }));
+  app.use(express.json({ limit: '25mb' }));
 
-  // Ensure DB initialized on startup
+  // Ensure DB initialized on startup & auto-pull from Google Sheets if configured and DB is fresh seed
   loadDatabase();
+  await tryPullDatabaseFromGasOnBoot();
 
   // ============================================================================
   // PUBLIC ROUTES (No full DB or unmasked PII ever exposed)
@@ -374,6 +382,11 @@ async function startServer() {
       admins: db.PENTADBIR.map(sanitizeAdminRecord),
       logs: db.LOG_AKTIVITI.slice(0, 100),
       backups: listBackupFiles(),
+      persistenceStatus: {
+        hasCustomData: hasCustomDatabaseData(db),
+        hasGasConnected: Boolean(getEffectiveGasWebAppUrl(db)),
+        gasConfiguredFromEnv: Boolean(getEnvGasWebAppUrl()),
+      },
     });
   });
 
@@ -409,6 +422,7 @@ async function startServer() {
     db.MURID.push(newStudent);
     appendLog(db, req.adminUser!.nama, 'TAMBAH MURID', `Menambah rekod murid ${newStudent.nama} (${newStudent.kelas}).`);
     saveDatabase(db);
+    void syncDatabaseToGasIfConfigured(db);
     res.status(201).json({ student: newStudent });
   });
 
@@ -453,6 +467,7 @@ async function startServer() {
     db.MURID[idx] = updated;
     appendLog(db, req.adminUser!.nama, 'KEMAS KINI MURID', `Mengemas kini maklumat ${updated.nama} (${updated.kelas}).`);
     saveDatabase(db);
+    void syncDatabaseToGasIfConfigured(db);
     res.json({ student: updated });
   });
 
@@ -475,6 +490,7 @@ async function startServer() {
       `Memadam rekod ${target.nama} berserta ${removedRes} rekod keputusan berkaitan.`
     );
     saveDatabase(db);
+    void syncDatabaseToGasIfConfigured(db);
     res.json({ success: true, removedResults: removedRes });
   });
 
@@ -515,6 +531,7 @@ async function startServer() {
       `Memadam ${removedStudents} rekod murid bertanda berserta ${removedResults} rekod keputusan berkaitan.`
     );
     saveDatabase(db);
+    void syncDatabaseToGasIfConfigured(db);
     res.json({ success: true, removedStudents, removedResults });
   });
 
@@ -773,6 +790,7 @@ async function startServer() {
       `Mengemas kini ${updatedCount} rekod mata pelajaran untuk ${examStudent.nama} (${cleanExam} ${cleanTahun}).`
     );
     saveDatabase(db);
+    void syncDatabaseToGasIfConfigured(db);
 
     res.json({ success: true, updatedCount });
   });
@@ -890,6 +908,7 @@ async function startServer() {
       `Mengemas kini markah ${subject.nama} (${jenisPeperiksaan} ${tahun}) untuk ${count} murid.`
     );
     saveDatabase(db);
+    void syncDatabaseToGasIfConfigured(db);
     res.json({ success: true, count });
   });
 
@@ -908,11 +927,12 @@ async function startServer() {
       `Memadam markah ${target.subjekNama} (${target.jenisPeperiksaan} ${target.tahun}).`
     );
     saveDatabase(db);
+    void syncDatabaseToGasIfConfigured(db);
     res.json({ success: true });
   });
 
   // CSV Import supporting school RESULT_UASA_DAN_PAT format & standard format
-  app.post('/api/admin/import-csv', requireAdmin, (req: AuthenticatedRequest, res) => {
+  app.post('/api/admin/import-csv', requireAdmin, async (req: AuthenticatedRequest, res) => {
     const { csvText, tahun, jenisPeperiksaan, markAsDummy } = req.body || {};
     if (!csvText || typeof csvText !== 'string' || !tahun || !jenisPeperiksaan) {
       res.status(400).json({ error: 'Sila pilih fail CSV, Tahun dan Jenis Peperiksaan.' });
@@ -936,9 +956,21 @@ async function startServer() {
       );
       saveDatabase(db);
 
+      const gasSync = await syncDatabaseToGasIfConfigured(db);
+      if (gasSync.ok) {
+        appendLog(
+          db,
+          req.adminUser!.nama,
+          'AUTO-SEGERAK GOOGLE SHEETS',
+          `Data CSV (${jenisPeperiksaan} ${tahun}) berjaya disegerakkan secara automatik ke Google Sheets.`
+        );
+        saveDatabase(db);
+      }
+
       res.json({
         success: true,
         ...summary,
+        gasSync,
       });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Gagal memproses fail CSV.' });
@@ -1128,11 +1160,14 @@ async function startServer() {
       );
       saveDatabase(db);
 
+      const gasSync = await syncDatabaseToGasIfConfigured(db);
+
       res.json({
         success: true,
         ...summary,
         link: existingLink || null,
         links: db.TETAPAN.csvDriveLinks,
+        gasSync,
       });
     } catch (err: any) {
       if (existingLink) {
@@ -1764,6 +1799,7 @@ async function startServer() {
 
     appendLog(db, req.adminUser!.nama, 'KEMAS KINI TETAPAN', 'Tetapan portal, peperiksaan atau skala gred dikemas kini.');
     saveDatabase(db);
+    void syncDatabaseToGasIfConfigured(db);
     res.json({ settings: db.TETAPAN });
   });
 
@@ -1835,10 +1871,45 @@ async function startServer() {
     res.json({ success: true });
   });
 
-  // Backups
+  // Backups & Restore
   app.post('/api/admin/backups', requireAdmin, (req: AuthenticatedRequest, res) => {
     const backup = createBackupFile(req.adminUser!.nama);
     res.json({ backup });
+  });
+
+  app.get('/api/admin/backups/export-current', requireAdmin, (_req: AuthenticatedRequest, res) => {
+    const db = loadDatabase();
+    res.json({
+      exportedAt: new Date().toISOString(),
+      hasCustomData: hasCustomDatabaseData(db),
+      payload: {
+        MURID: db.MURID,
+        KEPUTUSAN: db.KEPUTUSAN,
+        SUBJEK: db.SUBJEK,
+        TETAPAN: db.TETAPAN,
+        LOG_AKTIVITI: db.LOG_AKTIVITI.slice(0, 200),
+      },
+    });
+  });
+
+  app.post('/api/admin/backups/restore', requireAdmin, async (req: AuthenticatedRequest, res) => {
+    try {
+      const body = req.body || {};
+      const rawPayload = body.payload && typeof body.payload === 'object' ? body.payload : body;
+      const sourceLabel =
+        typeof body.sourceLabel === 'string' && body.sourceLabel.trim()
+          ? body.sourceLabel.trim()
+          : 'Fail Sandaran JSON';
+      const summary = restoreDatabaseFromPayload(rawPayload, req.adminUser!.nama, {
+        sourceLabel,
+        preserveCurrentAdmins: true,
+      });
+      const updatedDb = loadDatabase();
+      const gasSync = await syncDatabaseToGasIfConfigured(updatedDb);
+      res.json({ success: true, ...summary, gasSync });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Gagal memulihkan data sandaran.' });
+    }
   });
 
   app.get('/api/admin/backups/:filename/download', requireAdmin, (req: AuthenticatedRequest, res) => {
@@ -1850,7 +1921,7 @@ async function startServer() {
     res.download(filePath, path.basename(filePath));
   });
 
-  // Google Apps Script Source Bundle & Live Sync Proxy
+  // Google Apps Script Source Bundle & Live Two-Way Sync Proxy
   app.get('/api/admin/gas/bundle', requireAdmin, (_req: AuthenticatedRequest, res) => {
     const gasDir = path.resolve(process.cwd(), 'gas');
     const files = ['Code.gs', 'Index.html', 'CSS.html', 'JavaScript.html'];
@@ -1864,43 +1935,33 @@ async function startServer() {
 
   app.post('/api/admin/gas/sync', requireAdmin, async (req: AuthenticatedRequest, res) => {
     const db = loadDatabase();
-    const url = db.TETAPAN.gasWebAppUrl;
+    const url = getEffectiveGasWebAppUrl(db);
     if (!url || !validateGasWebAppUrl(url)) {
       res.status(400).json({ error: 'Sila tetapkan URL Web App Google Apps Script yang sah terlebih dahulu.' });
       return;
     }
 
-    try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'syncFromPortal',
-          payload: {
-            MURID: db.MURID,
-            KEPUTUSAN: db.KEPUTUSAN,
-            SUBJEK: db.SUBJEK,
-            TETAPAN: db.TETAPAN,
-            LOG_AKTIVITI: db.LOG_AKTIVITI.slice(0, 50),
-          },
-        }),
+    const result = await syncDatabaseToGasIfConfigured(db);
+    if (!result.ok) {
+      res.status(502).json({
+        error: result.error || 'Ralat penyegerakan dengan Google Apps Script.',
+        detail: result.response,
       });
-      const text = await response.text();
-      let data: unknown = {};
-      try {
-        data = JSON.parse(text);
-      } catch {
-        data = { raw: text.slice(0, 300) };
-      }
-      if (!response.ok) {
-        res.status(502).json({ error: 'Ralat penyegerakan dengan Google Apps Script.', detail: data });
-        return;
-      }
-      appendLog(db, req.adminUser!.nama, 'SEGERAK GOOGLE SHEETS', 'Data pangkalan disegerakkan ke Google Apps Script Web App.');
-      saveDatabase(db);
-      res.json({ success: true, response: data });
+      return;
+    }
+    appendLog(db, req.adminUser!.nama, 'SEGERAK GOOGLE SHEETS', 'Data pangkalan disegerakkan ke Google Apps Script Web App.');
+    saveDatabase(db);
+    res.json({ success: true, response: result.response });
+  });
+
+  app.post('/api/admin/gas/pull', requireAdmin, async (req: AuthenticatedRequest, res) => {
+    try {
+      const summary = await pullDatabaseFromGas(req.adminUser!.nama);
+      res.json({ success: true, ...summary });
     } catch (err: any) {
-      res.status(502).json({ error: `Gagal menghubungi Google Apps Script: ${err.message}` });
+      res.status(502).json({
+        error: err?.message || 'Gagal menarik data daripada Google Sheets.',
+      });
     }
   });
 

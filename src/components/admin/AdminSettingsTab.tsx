@@ -13,6 +13,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import type { ActivityLogRecord, AdminUserRecord, GradeRule, PortalSettings } from '../../types';
+import { downloadJsonBackup } from '../../utils/localSnapshotDb';
 
 const DEFAULT_LOWER_A_TO_F: GradeRule[] = [
   { gred: 'A', minMarkah: 82, maxMarkah: 100, lulus: true, nilaiGred: 1, keterangan: 'Cemerlang' },
@@ -250,6 +251,71 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const handleExportCurrentJson = async () => {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/admin/backups/export-current', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.payload) {
+        setFeedback({ type: 'err', text: data.error || 'Gagal mengeksport data semasa.' });
+        return;
+      }
+      downloadJsonBackup(data.payload);
+      setFeedback({ type: 'ok', text: 'Fail sandaran pangkalan data (.json) berjaya dimuat turun.' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRestoreJsonUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      setSaving(true);
+      setFeedback(null);
+      try {
+        const parsed = JSON.parse(String(reader.result || '{}'));
+        const payload = parsed?.payload && typeof parsed.payload === 'object' ? parsed.payload : parsed;
+        const res = await fetch('/api/admin/backups/restore', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            payload,
+            sourceLabel: file.name,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setFeedback({ type: 'err', text: data.error || 'Gagal memulihkan fail sandaran.' });
+          return;
+        }
+        setFeedback({
+          type: 'ok',
+          text: `Pemulihan berjaya daripada ${file.name}: ${data.studentCount} murid dan ${data.resultCount} rekod markah dipulihkan.${
+            data.gasSync?.ok ? ' Data turut disegerakkan ke Google Sheets.' : ''
+          }`,
+        });
+        await onRefresh();
+      } catch {
+        setFeedback({
+          type: 'err',
+          text: 'Fail JSON sandaran tidak sah atau rosak. Pastikan anda memilih fail sandaran .json yang betul.',
+        });
+      } finally {
+        setSaving(false);
+      }
+    };
+    reader.readAsText(file, 'utf-8');
+  };
+
   const handleSyncGas = async () => {
     setSaving(true);
     setFeedback(null);
@@ -264,6 +330,32 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({
         return;
       }
       setFeedback({ type: 'ok', text: 'Data berjaya disegerakkan ke Google Sheets & Google Drive!' });
+      await onRefresh();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handlePullGas = async () => {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/admin/gas/pull', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setFeedback({
+          type: 'err',
+          text: data.error || 'Gagal menarik data daripada Google Sheets.',
+        });
+        return;
+      }
+      setFeedback({
+        type: 'ok',
+        text: `Pemulihan daripada Google Sheets berjaya: ${data.studentCount} murid dan ${data.resultCount} rekod markah dimuatkan.`,
+      });
       await onRefresh();
     } finally {
       setSaving(false);
@@ -826,18 +918,43 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({
       {subTab === 'sandaran' && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <div className="rounded-lg border border-slate-200 bg-white p-5">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <h3 className="text-sm font-bold text-[#0F2957]">Sandaran Pangkalan Data</h3>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={handleCreateBackup}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
-              >
-                <Database className="h-3.5 w-3.5" />
-                Cipta Sandaran Sekarang
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+              <h3 className="text-sm font-bold text-[#0F2957]">Sandaran &amp; Pemulihan Data</h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleExportCurrentJson}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Muat Turun (.json)
+                </button>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap">
+                  <Upload className="h-3.5 w-3.5" />
+                  Pulihkan (.json)
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={handleRestoreJsonUpload}
+                    disabled={saving}
+                    className="hidden"
+                  />
+                </label>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleCreateBackup}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60 whitespace-nowrap"
+                >
+                  <Database className="h-3.5 w-3.5" />
+                  Cipta Sandaran Pelayan
+                </button>
+              </div>
             </div>
+            <p className="mt-2.5 text-xs text-slate-500">
+              Muat turun fail <code className="font-mono-tabular">.json</code> untuk simpanan luar atau muat naik semula fail sandaran tersebut pada bila-bila masa bagi memulihkan semua murid, markah &amp; tetapan.
+            </p>
             <div className="mt-3 divide-y divide-slate-200 text-sm">
               {backups.length === 0 ? (
                 <p className="py-6 text-center text-slate-500">Belum ada fail sandaran dijana.</p>
@@ -906,13 +1023,13 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({
                   <strong>DATABASE SEMAKAN SPM 2026</strong> secara automatik di dalam Google Drive anda.
                 </p>
 
-                <div className="mt-4 flex flex-col gap-3 sm:flex-row">
+                <div className="mt-4 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap">
                   <input
                     type="url"
                     value={gasUrl}
                     onChange={(e) => setGasUrl(e.target.value)}
                     placeholder="https://script.google.com/macros/s/.../exec"
-                    className="font-mono-tabular flex-1 rounded-lg border border-slate-300 px-3.5 py-2 text-sm"
+                    className="font-mono-tabular min-w-64 flex-1 rounded-lg border border-slate-300 px-3.5 py-2 text-sm"
                   />
                   <button
                     type="button"
@@ -932,7 +1049,20 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({
                     <RefreshCw className="h-4 w-4" />
                     Segerak ke Google Sheets
                   </button>
+                  <button
+                    type="button"
+                    disabled={saving || !gasUrl}
+                    onClick={handlePullGas}
+                    className="inline-flex items-center justify-center gap-2 rounded-lg border border-blue-300 bg-blue-50 px-4 py-2 text-sm font-semibold text-blue-900 hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <RotateCcw className="h-4 w-4" />
+                    Tarik Dari Google Sheets
+                  </button>
                 </div>
+                <p className="mt-2.5 text-xs text-slate-500">
+                  Tip simpanan kekal: Apabila URL Web App ini disimpan (atau ditetapkan dalam pemboleh ubah persekitaran{' '}
+                  <code className="font-mono-tabular">GAS_WEB_APP_URL</code>), setiap muat naik CSV dan suntingan data akan disegerakkan ke Google Sheets secara automatik serta dipulihkan semula sekiranya pelayan dimulakan semula.
+                </p>
               </div>
             </div>
           </div>

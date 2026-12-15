@@ -52,6 +52,11 @@ function doPost(e) {
       return ContentService.createTextOutput(JSON.stringify(result))
         .setMimeType(ContentService.MimeType.JSON);
     }
+    if (body.action === 'pullToPortal') {
+      var exported = exportPayloadToPortal_();
+      return ContentService.createTextOutput(JSON.stringify(exported))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'Tindakan tidak sah' }))
       .setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
@@ -1066,7 +1071,8 @@ function importCsvTextIntoSheets_(ss, csvText, tahun, jenisPeperiksaan, adminNam
   for (var r = 1; r < parsedRows.length; r++) {
     var row = parsedRows[r];
     var rawName = (row[idx.nama] || '').trim();
-    var rawIc = String(row[idx.ic] || '').replace(/[\s-]/g, '').trim();
+    var rawIc = String(row[idx.ic] || '').replace(/^'+/, '').replace(/[\s-]/g, '').trim();
+    if (/^\d{11}$/.test(rawIc)) rawIc = '0' + rawIc;
     if (!rawName || !/^\d{12}$/.test(rawIc)) {
       skippedRows++;
       continue;
@@ -1193,6 +1199,24 @@ function adminCreateBackup(token) {
   return { name: backupName, url: copy.getUrl() };
 }
 
+function upsertSettingRow_(ss, key, value) {
+  var sheet = ss.getSheetByName(SHEET_NAMES.TETAPAN);
+  var rows = sheet.getDataRange().getValues();
+  for (var i = 1; i < rows.length; i++) {
+    if (String(rows[i][0]) === String(key)) {
+      sheet.getRange(i + 1, 2).setValue(value);
+      return;
+    }
+  }
+  sheet.appendRow([key, value]);
+}
+
+function normalizeIcPad_(raw) {
+  var digits = String(raw || '').replace(/^'+/, '').replace(/[\s-]/g, '').trim();
+  if (/^\d{11}$/.test(digits)) return '0' + digits;
+  return digits;
+}
+
 function syncExternalPayload_(payload) {
   var env = ensurePortalReady_();
   var ss = env.spreadsheet;
@@ -1200,9 +1224,24 @@ function syncExternalPayload_(payload) {
     var mSheet = ss.getSheetByName(SHEET_NAMES.MURID);
     mSheet.getRange(2, 1, Math.max(1, mSheet.getLastRow()), 11).clearContent();
     var mRows = payload.MURID.map(function(m) {
-      return [m.id, m.idMurid, m.nama, m.noIc, m.tingkatan, m.kelas, m.pakej, m.guruKelas || '', m.isDummy ? 'YA' : 'TIDAK', m.emelDelima || '', m.kelasTahunDepan || ''];
+      return [
+        m.id,
+        m.idMurid,
+        m.nama,
+        normalizeIcPad_(m.noIc),
+        m.tingkatan,
+        m.kelas,
+        m.pakej,
+        m.guruKelas || '',
+        m.isDummy ? 'YA' : 'TIDAK',
+        m.emelDelima || '',
+        m.kelasTahunDepan || ''
+      ];
     });
-    if (mRows.length > 0) mSheet.getRange(2, 1, mRows.length, 11).setValues(mRows);
+    if (mRows.length > 0) {
+      mSheet.getRange(2, 4, mRows.length, 1).setNumberFormat('@');
+      mSheet.getRange(2, 1, mRows.length, 11).setValues(mRows);
+    }
   }
   if (Array.isArray(payload.KEPUTUSAN)) {
     var kSheet = ss.getSheetByName(SHEET_NAMES.KEPUTUSAN);
@@ -1217,11 +1256,193 @@ function syncExternalPayload_(payload) {
     });
     if (kRows.length > 0) kSheet.getRange(2, 1, kRows.length, 21).setValues(kRows);
   }
-  if (payload.TETAPAN && Array.isArray(payload.TETAPAN.skalaGredMenengahRendah)) {
-    saveLowerScaleToSheet_(ss, payload.TETAPAN.skalaGredMenengahRendah);
+  if (Array.isArray(payload.SUBJEK) && payload.SUBJEK.length > 0) {
+    var sSheet = ss.getSheetByName(SHEET_NAMES.SUBJEK);
+    sSheet.getRange(2, 1, Math.max(1, sSheet.getLastRow()), 4).clearContent();
+    var sRows = payload.SUBJEK.map(function(s) {
+      return [s.kod, s.nama, s.kategori, s.aktif ? 'YA' : 'TIDAK'];
+    });
+    sSheet.getRange(2, 1, sRows.length, 4).setValues(sRows);
+  }
+  if (payload.TETAPAN) {
+    var t = payload.TETAPAN;
+    if (t.namaSekolah) upsertSettingRow_(ss, 'NAMA_SEKOLAH', t.namaSekolah);
+    if (t.alamatSekolah) upsertSettingRow_(ss, 'ALAMAT_SEKOLAH', t.alamatSekolah);
+    if (Array.isArray(t.senaraiTahun)) upsertSettingRow_(ss, 'SENARAI_TAHUN', t.senaraiTahun.join(','));
+    if (Array.isArray(t.senaraiPeperiksaan)) {
+      upsertSettingRow_(ss, 'SENARAI_PEPERIKSAAN', t.senaraiPeperiksaan.map(function(e) { return e.kod; }).join(','));
+      upsertSettingRow_(ss, 'SENARAI_PEPERIKSAAN_JSON', JSON.stringify(t.senaraiPeperiksaan));
+    }
+    if (Array.isArray(t.skalaGred)) {
+      upsertSettingRow_(ss, 'SKALA_GRED_JSON', JSON.stringify(t.skalaGred));
+    }
+    if (Array.isArray(t.skalaGredMenengahRendah)) {
+      saveLowerScaleToSheet_(ss, t.skalaGredMenengahRendah);
+    }
+    if (Array.isArray(t.csvDriveLinks)) {
+      saveCsvDriveLinks_(ss, t.csvDriveLinks);
+    }
+    upsertSettingRow_(ss, 'KEMAS_KINI_TERAKHIR', new Date().toISOString());
   }
   logAktiviti_(ss, 'Portal Web', 'SEGERAK DATA', 'Penyegerakan penuh pangkalan data ke Google Sheets selesai.');
   return { ok: true, spreadsheetUrl: ss.getUrl() };
+}
+
+function exportPayloadToPortal_() {
+  var env = ensurePortalReady_();
+  var ss = env.spreadsheet;
+
+  var muridRows = ss.getSheetByName(SHEET_NAMES.MURID).getDataRange().getValues();
+  var keputRows = ss.getSheetByName(SHEET_NAMES.KEPUTUSAN).getDataRange().getValues();
+  var subjekRows = ss.getSheetByName(SHEET_NAMES.SUBJEK).getDataRange().getValues();
+  var tetapanRows = ss.getSheetByName(SHEET_NAMES.TETAPAN).getDataRange().getValues();
+  var logRows = ss.getSheetByName(SHEET_NAMES.LOG).getDataRange().getValues();
+
+  var settingsMap = {};
+  for (var ti = 1; ti < tetapanRows.length; ti++) {
+    settingsMap[String(tetapanRows[ti][0])] = tetapanRows[ti][1];
+  }
+
+  var keputList = [];
+  var profilesByStudent = {};
+  for (var ki = 1; ki < keputRows.length; ki++) {
+    var kr = keputRows[ki];
+    if (!kr[0] || !kr[1]) continue;
+    var rawMark = kr[6];
+    var markVal = String(rawMark).toUpperCase() === 'TH' ? 'TH' : Number(rawMark);
+    if (markVal !== 'TH' && isNaN(markVal)) markVal = 0;
+
+    var rec = {
+      id: String(kr[0]),
+      muridId: String(kr[1]),
+      tahun: String(kr[2] || '2026').trim(),
+      jenisPeperiksaan: String(kr[3] || '').trim().toUpperCase(),
+      subjekKod: String(kr[4] || '').trim().toUpperCase(),
+      subjekNama: String(kr[5] || '').trim(),
+      markah: markVal,
+      gred: String(kr[7] || '').trim().toUpperCase(),
+      ulasanGuru: kr[8] ? String(kr[8]) : '',
+      kehadiran: kr[9] ? String(kr[9]) : '',
+      updatedAt: kr[10] ? String(kr[10]) : new Date().toISOString(),
+      kedudukanKelas: kr[11] ? String(kr[11]) : '',
+      kedudukanTingkatan: kr[12] ? String(kr[12]) : '',
+      jumlahHariTidakHadir: kr[13] !== undefined && kr[13] !== '' ? String(kr[13]) : '',
+      kelasTahunDepan: kr[14] ? String(kr[14]).trim().toUpperCase() : '',
+      tingkatan: kr[15] ? String(kr[15]).trim() : '',
+      kelas: kr[16] ? String(kr[16]).trim().toUpperCase() : '',
+      namaMurid: kr[17] ? String(kr[17]).trim().toUpperCase() : '',
+      pakej: kr[18] ? String(kr[18]).trim() : '',
+      emelDelima: kr[19] ? String(kr[19]).trim() : '',
+      guruKelas: kr[20] ? String(kr[20]).trim() : ''
+    };
+    keputList.push(rec);
+
+    var eKey = rec.tahun + '|' + rec.jenisPeperiksaan;
+    if (!profilesByStudent[rec.muridId]) profilesByStudent[rec.muridId] = {};
+    if (!profilesByStudent[rec.muridId][eKey]) {
+      profilesByStudent[rec.muridId][eKey] = {
+        tahun: rec.tahun,
+        jenisPeperiksaan: rec.jenisPeperiksaan,
+        nama: rec.namaMurid || '',
+        tingkatan: rec.tingkatan || 'Tingkatan 5',
+        kelas: rec.kelas || 'UMUM',
+        pakej: rec.pakej || 'Aliran Umum',
+        emelDelima: rec.emelDelima || '',
+        guruKelas: rec.guruKelas || '',
+        kelasTahunDepan: rec.kelasTahunDepan || '',
+        kedudukanKelas: rec.kedudukanKelas || '',
+        kedudukanTingkatan: rec.kedudukanTingkatan || '',
+        kehadiran: rec.kehadiran || '',
+        jumlahHariTidakHadir: rec.jumlahHariTidakHadir || '',
+        ulasanGuru: rec.ulasanGuru || '',
+        updatedAt: rec.updatedAt
+      };
+    }
+  }
+
+  var muridList = [];
+  for (var mi = 1; mi < muridRows.length; mi++) {
+    var mr = muridRows[mi];
+    if (!mr[0] || !mr[2]) continue;
+    var sId = String(mr[0]);
+    muridList.push({
+      id: sId,
+      idMurid: String(mr[1] || ''),
+      nama: String(mr[2]).trim().toUpperCase(),
+      noIc: normalizeIcPad_(mr[3]),
+      tingkatan: String(mr[4] || 'Tingkatan 5').trim(),
+      kelas: String(mr[5] || 'UMUM').trim().toUpperCase(),
+      pakej: String(mr[6] || 'Aliran Umum').trim(),
+      guruKelas: mr[7] ? String(mr[7]).trim() : '',
+      isDummy: String(mr[8] || '').toUpperCase() === 'YA',
+      emelDelima: mr[9] ? String(mr[9]).trim() : '',
+      kelasTahunDepan: mr[10] ? String(mr[10]).trim().toUpperCase() : '',
+      examProfiles: profilesByStudent[sId] || undefined
+    });
+  }
+
+  var subjekList = [];
+  for (var si = 1; si < subjekRows.length; si++) {
+    var sr = subjekRows[si];
+    if (!sr[0]) continue;
+    subjekList.push({
+      kod: String(sr[0]).trim().toUpperCase(),
+      nama: String(sr[1] || sr[0]).trim(),
+      kategori: String(sr[2] || 'TERAS').trim(),
+      aktif: String(sr[3] || 'YA').toUpperCase() !== 'TIDAK'
+    });
+  }
+
+  var senaraiPeperiksaan = null;
+  if (settingsMap['SENARAI_PEPERIKSAAN_JSON']) {
+    try { senaraiPeperiksaan = JSON.parse(settingsMap['SENARAI_PEPERIKSAAN_JSON']); } catch (e) {}
+  }
+  if (!Array.isArray(senaraiPeperiksaan) && settingsMap['SENARAI_PEPERIKSAAN']) {
+    senaraiPeperiksaan = String(settingsMap['SENARAI_PEPERIKSAAN']).split(',').map(function(c) {
+      var clean = c.trim();
+      return { kod: clean, nama: clean, aktif: true };
+    }).filter(function(item) { return item.kod !== ''; });
+  }
+
+  var skalaGred = null;
+  if (settingsMap['SKALA_GRED_JSON']) {
+    try { skalaGred = JSON.parse(settingsMap['SKALA_GRED_JSON']); } catch (e) {}
+  }
+
+  var logsList = [];
+  for (var li = 1; li < logRows.length && li <= 100; li++) {
+    var lr = logRows[li];
+    if (!lr[0]) continue;
+    logsList.push({
+      id: String(lr[0]),
+      timestamp: String(lr[1] || new Date().toISOString()),
+      adminNama: String(lr[2] || 'Sistem'),
+      tindakan: String(lr[3] || ''),
+      butiran: String(lr[4] || '')
+    });
+  }
+
+  return {
+    ok: true,
+    payload: {
+      MURID: muridList,
+      KEPUTUSAN: keputList,
+      SUBJEK: subjekList,
+      TETAPAN: {
+        namaSekolah: settingsMap['NAMA_SEKOLAH'] || undefined,
+        alamatSekolah: settingsMap['ALAMAT_SEKOLAH'] || undefined,
+        senaraiTahun: settingsMap['SENARAI_TAHUN']
+          ? String(settingsMap['SENARAI_TAHUN']).split(',').map(function(y) { return y.trim(); }).filter(Boolean)
+          : undefined,
+        senaraiPeperiksaan: senaraiPeperiksaan || undefined,
+        skalaGred: Array.isArray(skalaGred) ? skalaGred : undefined,
+        skalaGredMenengahRendah: getLowerScaleFromSheet_(ss),
+        csvDriveLinks: getCsvDriveLinks_(ss),
+        lastUpdated: settingsMap['KEMAS_KINI_TERAKHIR'] || new Date().toISOString()
+      },
+      LOG_AKTIVITI: logsList
+    }
+  };
 }
 
 function logAktiviti_(ss, pentadbir, tindakan, butiran) {

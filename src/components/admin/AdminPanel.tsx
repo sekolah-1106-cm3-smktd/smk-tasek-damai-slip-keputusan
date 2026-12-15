@@ -9,6 +9,10 @@ import {
   Loader2,
   Printer,
   Download,
+  RotateCcw,
+  ShieldAlert,
+  CheckCircle2,
+  X,
 } from 'lucide-react';
 import type {
   ActivityLogRecord,
@@ -28,6 +32,12 @@ import { AdminReportsTab } from './AdminReportsTab';
 import { AdminSettingsTab } from './AdminSettingsTab';
 import { SlipView } from '../SlipView';
 import { generateClassBulkSlipPdf } from '../../utils/pdfSlipGenerator';
+import {
+  BrowserSnapshotRecord,
+  downloadJsonBackup,
+  loadAdminSnapshot,
+  saveAdminSnapshot,
+} from '../../utils/localSnapshotDb';
 
 interface AdminPanelProps {
   onConfigUpdated: () => void;
@@ -45,6 +55,11 @@ interface DashboardPayload {
   admins: Array<Omit<AdminUserRecord, 'passwordHash' | 'passwordSalt'>>;
   logs: ActivityLogRecord[];
   backups: Array<{ filename: string; createdAt: string; sizeBytes: number }>;
+  persistenceStatus?: {
+    hasCustomData: boolean;
+    hasGasConnected: boolean;
+    gasConfiguredFromEnv: boolean;
+  };
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({ onConfigUpdated }) => {
@@ -67,6 +82,37 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onConfigUpdated }) => {
   const [loadingClassSummaries, setLoadingClassSummaries] = useState(false);
   const [downloadingBulkClass, setDownloadingBulkClass] = useState<string | null>(null);
   const [bulkSlipError, setBulkSlipError] = useState('');
+  const [browserSnapshot, setBrowserSnapshot] = useState<BrowserSnapshotRecord | null>(null);
+  const [restoringSnapshot, setRestoringSnapshot] = useState(false);
+  const [recoveryNotice, setRecoveryNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [dismissGasTip, setDismissGasTip] = useState(false);
+
+  const syncBrowserSnapshotFromServer = useCallback(async (authToken: string) => {
+    try {
+      const res = await fetch('/api/admin/backups/export-current', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (!res.ok) return;
+      const exportData = await res.json();
+      if (exportData?.hasCustomData && exportData?.payload) {
+        const muridArr = Array.isArray(exportData.payload.MURID) ? exportData.payload.MURID : [];
+        const keputArr = Array.isArray(exportData.payload.KEPUTUSAN)
+          ? exportData.payload.KEPUTUSAN
+          : [];
+        const snapshotData: Omit<BrowserSnapshotRecord, 'id'> = {
+          savedAt: exportData.exportedAt || new Date().toISOString(),
+          studentCount: muridArr.length,
+          resultCount: keputArr.length,
+          examDatasetCount: 0,
+          payload: exportData.payload,
+        };
+        await saveAdminSnapshot(snapshotData);
+        setBrowserSnapshot({ id: 'latest', ...snapshotData });
+      }
+    } catch {
+      // Non-fatal
+    }
+  }, []);
 
   const loadDashboard = useCallback(async () => {
     if (!token) return;
@@ -86,11 +132,104 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onConfigUpdated }) => {
       if (!slipStudentId && data.students.length > 0) {
         setSlipStudentId(data.students[0].id);
       }
+      if (data.persistenceStatus?.hasCustomData) {
+        void syncBrowserSnapshotFromServer(token);
+      } else {
+        const saved = await loadAdminSnapshot();
+        setBrowserSnapshot(saved);
+      }
       onConfigUpdated();
     } finally {
       setLoading(false);
     }
-  }, [token, slipStudentId, onConfigUpdated]);
+  }, [token, slipStudentId, onConfigUpdated, syncBrowserSnapshotFromServer]);
+
+  const handleRestoreBrowserSnapshot = async () => {
+    if (!token || !browserSnapshot?.payload) return;
+    setRestoringSnapshot(true);
+    setRecoveryNotice(null);
+    try {
+      const res = await fetch('/api/admin/backups/restore', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          payload: browserSnapshot.payload,
+          sourceLabel: 'Simpanan Pelayar Automatik',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setRecoveryNotice({
+          type: 'err',
+          text: data.error || 'Gagal memulihkan data daripada simpanan pelayar.',
+        });
+        return;
+      }
+      setRecoveryNotice({
+        type: 'ok',
+        text: `Pemulihan berjaya: ${data.studentCount} murid dan ${data.resultCount} rekod keputusan telah dipulihkan ke pelayan.`,
+      });
+      await loadDashboard();
+    } catch {
+      setRecoveryNotice({
+        type: 'err',
+        text: 'Ralat rangkaian semasa memulihkan simpanan pelayar.',
+      });
+    } finally {
+      setRestoringSnapshot(false);
+    }
+  };
+
+  const handlePullFromGasBanner = async () => {
+    if (!token) return;
+    setRestoringSnapshot(true);
+    setRecoveryNotice(null);
+    try {
+      const res = await fetch('/api/admin/gas/pull', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setRecoveryNotice({
+          type: 'err',
+          text: data.error || 'Gagal menarik data daripada Google Sheets.',
+        });
+        return;
+      }
+      setRecoveryNotice({
+        type: 'ok',
+        text: `Data berjaya ditarik daripada Google Sheets: ${data.studentCount} murid dan ${data.resultCount} rekod keputusan.`,
+      });
+      await loadDashboard();
+    } catch {
+      setRecoveryNotice({
+        type: 'err',
+        text: 'Ralat rangkaian semasa menghubungi Google Sheets.',
+      });
+    } finally {
+      setRestoringSnapshot(false);
+    }
+  };
+
+  const handleQuickDownloadBackup = async () => {
+    if (!token) return;
+    if (browserSnapshot?.payload && dashboard?.persistenceStatus?.hasCustomData === false) {
+      downloadJsonBackup(browserSnapshot.payload);
+      return;
+    }
+    const res = await fetch('/api/admin/backups/export-current', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data?.payload) {
+      downloadJsonBackup(data.payload);
+    }
+  };
 
   useEffect(() => {
     if (token) {
@@ -278,6 +417,120 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onConfigUpdated }) => {
           </p>
         </div>
       </section>
+
+      {recoveryNotice && (
+        <div
+          className={`no-print mt-4 flex items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm ${
+            recoveryNotice.type === 'ok'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              : 'border-rose-200 bg-rose-50 text-rose-900'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>{recoveryNotice.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRecoveryNotice(null)}
+            className="text-slate-500 hover:text-slate-800"
+            aria-label="Tutup notis"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Notis Pemulihan Automatik jika pelayan dimulakan semula dan sandaran pelayar ditemui */}
+      {!dashboard.persistenceStatus?.hasCustomData && browserSnapshot && (
+        <div className="no-print mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+          <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-center">
+            <div className="flex items-start gap-3">
+              <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
+              <div>
+                <p className="font-bold text-amber-950">
+                  Salinan Sandaran Data Pelayar Ditemui — Sedia Untuk Dipulihkan
+                </p>
+                <p className="mt-0.5 text-xs text-amber-900">
+                  Pelayan kini hanya mengandungi 12 rekod ujian awal (mungkin selepas pelayan dimulakan semula).
+                  Sistem menemui salinan automatik data muat naik anda sebelum ini (
+                  <strong className="font-mono-tabular">{browserSnapshot.studentCount} murid</strong> ·{' '}
+                  <strong className="font-mono-tabular">{browserSnapshot.resultCount} rekod markah</strong> · disimpan pada{' '}
+                  {new Date(browserSnapshot.savedAt).toLocaleString('ms-MY')}).
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={restoringSnapshot}
+                onClick={handleRestoreBrowserSnapshot}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F2957] px-4 py-2 text-xs font-semibold text-white hover:bg-blue-900 disabled:opacity-60 whitespace-nowrap"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                {restoringSnapshot ? 'Memulihkan...' : 'Pulihkan Data Dari Pelayar'}
+              </button>
+              {dashboard.persistenceStatus?.hasGasConnected && (
+                <button
+                  type="button"
+                  disabled={restoringSnapshot}
+                  onClick={handlePullFromGasBanner}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-white px-3.5 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-50 disabled:opacity-60 whitespace-nowrap"
+                >
+                  Tarik Dari Google Sheets
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleQuickDownloadBackup}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3.5 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Muat Turun (.json)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Peringatan simpanan kekal ke Google Sheets jika data wujud tetapi GAS belum disambungkan */}
+      {dashboard.persistenceStatus?.hasCustomData &&
+        !dashboard.persistenceStatus?.hasGasConnected &&
+        !dismissGasTip && (
+          <div className="no-print mt-4 rounded-xl border border-blue-200 bg-blue-50/80 px-4 py-3 text-xs text-slate-800">
+            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+              <p>
+                <strong className="text-[#0F2957]">Salinan Pelayar Aktif:</strong> Data muat naik anda disimpan di pelayan dan disalin secara automatik ke pelayar ini.
+                Untuk simpanan awan kekal ke <strong>Google Sheets / Google Drive sekolah</strong> merentasi mula semula pelayan, sambungkan URL Web App GAS atau simpan fail sandaran <code className="font-mono-tabular">.json</code>.
+              </p>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleQuickDownloadBackup}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Muat Turun (.json)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('tetapan')}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap"
+                >
+                  Sambung Google Sheets
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDismissGasTip(true)}
+                  className="p-1 text-slate-500 hover:text-slate-800"
+                  aria-label="Tutup peringatan"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
       {/* Navigasi Modul Pentadbir */}
       <nav className="no-print mt-6 flex flex-wrap gap-2 border-b border-slate-200 pb-3">

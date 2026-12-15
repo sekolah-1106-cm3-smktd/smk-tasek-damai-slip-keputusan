@@ -23,6 +23,7 @@ import type {
   SubjectRecord,
 } from '../../types';
 import { generateClassBulkSlipPdf, generateResultSlipPdf } from '../../utils/pdfSlipGenerator';
+import { downloadJsonBackup } from '../../utils/localSnapshotDb';
 
 interface AdminResultsTabProps {
   students: StudentRecord[];
@@ -549,9 +550,12 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
         setFeedback({ type: 'err', text: data.error || 'Gagal mengimport fail CSV.' });
         return;
       }
+      const gasNote = data.gasSync?.ok
+        ? ' Data turut disegerakkan secara automatik ke Google Sheets.'
+        : ' Salinan sandaran kecemasan turut disimpan dalam pelayar ini.';
       setFeedback({
         type: 'ok',
-        text: `Import berjaya: ${data.importedStudents} murid baharu ditambah, ${data.importedResults} rekod markah dikemas kini (${data.skippedRows} baris diabaikan).`,
+        text: `Import berjaya (${exam} ${tahun}): ${data.importedStudents} murid baharu, ${data.updatedStudents} murid dikemas kini dan ${data.importedResults} rekod markah disimpan (${data.skippedRows} baris diabaikan).${gasNote}`,
       });
       setCsvText('');
       setCsvFileName('');
@@ -559,6 +563,17 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
       await loadExamSlipList();
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleDownloadBackupNow = async () => {
+    const res = await fetch('/api/admin/backups/export-current', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data?.payload) {
+      downloadJsonBackup(data.payload);
     }
   };
 
@@ -755,15 +770,25 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
                   Tampal pautan fail CSV atau Google Sheets yang dimuat naik ke Google Drive untuk menyegerakkan semua markah secara terus.
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={handleSyncAttachedSchoolCsv}
-                className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-60 whitespace-nowrap shrink-0"
-              >
-                <FolderSync className="h-4 w-4" />
-                Muat CSV Sekolah (RESULT UASA &amp; PAT 2026)
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleDownloadBackupNow}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Sandaran (.json)
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleSyncAttachedSchoolCsv}
+                  className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-60 whitespace-nowrap"
+                >
+                  <FolderSync className="h-4 w-4" />
+                  Muat CSV Sekolah (RESULT UASA &amp; PAT 2026)
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
