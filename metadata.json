@@ -1,0 +1,6 @@
+{
+  "name": "Portal Semakan Slip Keputusan — SMK Tasek Damai",
+  "description": "Portal Rasmi Ibu Bapa & Penjaga untuk semakan slip keputusan ujian dan peperiksaan murid SMK Tasek Damai, Ipoh, Perak.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

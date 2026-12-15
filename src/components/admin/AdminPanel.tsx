@@ -1,0 +1,486 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Users,
+  FileSpreadsheet,
+  FileText,
+  BarChart3,
+  Settings,
+  LogOut,
+  Loader2,
+  Printer,
+  Download,
+} from 'lucide-react';
+import type {
+  ActivityLogRecord,
+  AdminStats,
+  AdminUserRecord,
+  PortalSettings,
+  StudentRecord,
+  StudentSlipResponse,
+  SubjectRecord,
+} from '../../types';
+import { AdminAuthGate, LoggedInAdmin } from './AdminAuthGate';
+import { AdminStudentsTab } from './AdminStudentsTab';
+import { AdminResultsTab } from './AdminResultsTab';
+import { AdminReportsTab } from './AdminReportsTab';
+import { AdminSettingsTab } from './AdminSettingsTab';
+import { SlipView } from '../SlipView';
+import { generateClassBulkSlipPdf } from '../../utils/pdfSlipGenerator';
+
+interface AdminPanelProps {
+  onConfigUpdated: () => void;
+}
+
+type AdminTab = 'murid' | 'keputusan' | 'slip' | 'laporan' | 'tetapan';
+
+interface DashboardPayload {
+  stats: AdminStats;
+  students: StudentRecord[];
+  subjects: SubjectRecord[];
+  settings: PortalSettings;
+  admins: Array<Omit<AdminUserRecord, 'passwordHash' | 'passwordSalt'>>;
+  logs: ActivityLogRecord[];
+  backups: Array<{ filename: string; createdAt: string; sizeBytes: number }>;
+}
+
+export const AdminPanel: React.FC<AdminPanelProps> = ({ onConfigUpdated }) => {
+  // Keep admin token exclusively in React memory (never localStorage/sessionStorage)
+  const [token, setToken] = useState<string | null>(null);
+  const [adminUser, setAdminUser] = useState<LoggedInAdmin | null>(null);
+  const [tab, setTab] = useState<AdminTab>('murid');
+  const [loading, setLoading] = useState(false);
+  const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
+  const [authError, setAuthError] = useState('');
+
+  // Slip generator state
+  const [slipStudentId, setSlipStudentId] = useState('');
+  const [slipTahun, setSlipTahun] = useState('2026');
+  const [slipExam, setSlipExam] = useState('PERCUBAAN SPM');
+  const [generatedSlip, setGeneratedSlip] = useState<StudentSlipResponse | null>(null);
+  const [slipError, setSlipError] = useState('');
+  const [slipLoading, setSlipLoading] = useState(false);
+  const [classSummaries, setClassSummaries] = useState<Array<{ kelas: string; tingkatan: string; count: number }>>([]);
+  const [loadingClassSummaries, setLoadingClassSummaries] = useState(false);
+  const [downloadingBulkClass, setDownloadingBulkClass] = useState<string | null>(null);
+  const [bulkSlipError, setBulkSlipError] = useState('');
+
+  const loadDashboard = useCallback(async () => {
+    if (!token) return;
+    setLoading(true);
+    try {
+      const res = await fetch('/api/admin/dashboard', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.status === 401) {
+        setToken(null);
+        setAdminUser(null);
+        setAuthError('Sesi pentadbir telah tamat. Sila log masuk semula.');
+        return;
+      }
+      const data = (await res.json()) as DashboardPayload;
+      setDashboard(data);
+      if (!slipStudentId && data.students.length > 0) {
+        setSlipStudentId(data.students[0].id);
+      }
+      onConfigUpdated();
+    } finally {
+      setLoading(false);
+    }
+  }, [token, slipStudentId, onConfigUpdated]);
+
+  useEffect(() => {
+    if (token) {
+      loadDashboard();
+    }
+  }, [token, loadDashboard]);
+
+  useEffect(() => {
+    if (!token || tab !== 'slip') return;
+    setLoadingClassSummaries(true);
+    setBulkSlipError('');
+    fetch(
+      `/api/admin/slips/by-exam?tahun=${encodeURIComponent(slipTahun)}&jenisPeperiksaan=${encodeURIComponent(
+        slipExam
+      )}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    )
+      .then((r) => r.json())
+      .then((data) => {
+        setClassSummaries(data.classSummaries || []);
+      })
+      .catch(() => {
+        setClassSummaries([]);
+      })
+      .finally(() => setLoadingClassSummaries(false));
+  }, [token, tab, slipTahun, slipExam]);
+
+  const handleBulkClassDownloadPdf = async (kelas: string) => {
+    if (!token) return;
+    setDownloadingBulkClass(kelas);
+    setBulkSlipError('');
+    try {
+      const res = await fetch(
+        `/api/admin/slips/bulk-by-class?tahun=${encodeURIComponent(
+          slipTahun
+        )}&jenisPeperiksaan=${encodeURIComponent(slipExam)}&kelas=${encodeURIComponent(kelas)}`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setBulkSlipError(data.error || `Gagal menjana PDF pukal bagi kelas ${kelas}.`);
+        return;
+      }
+      await generateClassBulkSlipPdf(
+        data.slips as StudentSlipResponse[],
+        kelas,
+        slipTahun,
+        slipExam
+      );
+    } catch {
+      setBulkSlipError(`Ralat rangkaian semasa menjana PDF pukal kelas ${kelas}.`);
+    } finally {
+      setDownloadingBulkClass(null);
+    }
+  };
+
+  const handleGenerateIndividualSlip = async (
+    stuId: string,
+    t: string,
+    ex: string,
+    autoFallback = false
+  ) => {
+    if (!token || !stuId) return;
+    setSlipLoading(true);
+    setSlipError('');
+    setGeneratedSlip(null);
+    try {
+      const res = await fetch(
+        `/api/admin/students/${encodeURIComponent(stuId)}/slip?tahun=${encodeURIComponent(
+          t
+        )}&jenisPeperiksaan=${encodeURIComponent(ex)}${autoFallback ? '&autoFallback=1' : ''}`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setSlipError(data.error || 'Tiada rekod slip bagi pilihan tersebut.');
+        return;
+      }
+      const slipData = data as StudentSlipResponse;
+      setSlipTahun(slipData.maklumatMurid.tahunPeperiksaan);
+      setSlipExam(slipData.maklumatMurid.kodPeperiksaan);
+      setGeneratedSlip(slipData);
+    } finally {
+      setSlipLoading(false);
+    }
+  };
+
+  if (!token || !adminUser) {
+    return (
+      <div>
+        {authError && (
+          <div className="mx-auto mt-6 max-w-md rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            {authError}
+          </div>
+        )}
+        <AdminAuthGate
+          onAuthenticated={(tok, adm) => {
+            setAuthError('');
+            setToken(tok);
+            setAdminUser(adm);
+          }}
+        />
+      </div>
+    );
+  }
+
+  if (loading && !dashboard) {
+    return (
+      <div className="flex items-center justify-center py-24">
+        <Loader2 className="h-7 w-7 animate-spin text-blue-700" />
+      </div>
+    );
+  }
+
+  if (!dashboard) return null;
+
+  const { stats } = dashboard;
+  const formattedUpdated = new Date(stats.tarikhKemasKiniTerakhir).toLocaleString('ms-MY', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  return (
+    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 print:max-w-none print:p-0">
+      {/* Header Panel Pentadbir */}
+      <div className="no-print flex flex-col justify-between gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-center">
+        <div>
+          <p className="text-xs font-bold tracking-wider text-blue-700">PANEL PENTADBIR SISTEM</p>
+          <h1 className="mt-0.5 text-2xl font-bold text-[#0F2957]">
+            Pengurusan Portal Slip Keputusan
+          </h1>
+          <p className="mt-0.5 text-xs text-slate-500">
+            Log masuk sebagai <strong className="text-slate-800">{adminUser.nama}</strong> ·{' '}
+            {adminUser.peranan}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setToken(null);
+            setAdminUser(null);
+            setDashboard(null);
+          }}
+          className="inline-flex items-center gap-2 self-start rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+        >
+          <LogOut className="h-4 w-4" />
+          Log Keluar
+        </button>
+      </div>
+
+      {/* 5 Metrik Utama Dashboard */}
+      <section className="no-print mt-6 grid grid-cols-2 gap-4 lg:grid-cols-5">
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <span className="text-xs font-medium text-slate-500">Jumlah Keseluruhan Murid</span>
+          <p className="font-mono-tabular mt-1.5 text-2xl font-bold text-[#0F2957]">
+            {stats.jumlahMurid}
+          </p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <span className="text-xs font-medium text-slate-500">Murid Ada Keputusan</span>
+          <p className="font-mono-tabular mt-1.5 text-2xl font-bold text-blue-700">
+            {stats.jumlahMuridAdaKeputusan}
+          </p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <span className="text-xs font-medium text-slate-500">Jumlah Rekod Keputusan</span>
+          <p className="font-mono-tabular mt-1.5 text-2xl font-bold text-slate-900">
+            {stats.jumlahRekodKeputusan}
+          </p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <span className="text-xs font-medium text-slate-500">Jumlah Mata Pelajaran</span>
+          <p className="font-mono-tabular mt-1.5 text-2xl font-bold text-slate-900">
+            {stats.jumlahSubjekAktif}
+          </p>
+        </div>
+        <div className="col-span-2 rounded-xl border border-slate-200 bg-white p-4 lg:col-span-1">
+          <span className="text-xs font-medium text-slate-500">Kemas Kini Terakhir</span>
+          <p className="font-mono-tabular mt-1.5 text-sm font-semibold text-slate-800">
+            {formattedUpdated}
+          </p>
+        </div>
+      </section>
+
+      {/* Navigasi Modul Pentadbir */}
+      <nav className="no-print mt-6 flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+        {(
+          [
+            ['murid', 'Pengurusan Murid', Users],
+            ['keputusan', 'Pengurusan Keputusan', FileSpreadsheet],
+            ['slip', 'Pengurusan Slip', FileText],
+            ['laporan', 'Laporan & Analisis', BarChart3],
+            ['tetapan', 'Tetapan & Google Drive', Settings],
+          ] as Array<[AdminTab, string, React.ElementType]>
+        ).map(([id, label, Icon]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => {
+              setTab(id);
+              if (id !== 'slip') setGeneratedSlip(null);
+            }}
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-colors whitespace-nowrap ${
+              tab === id
+                ? 'bg-[#0F2957] text-white'
+                : 'bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <Icon className="h-4 w-4" />
+            {label}
+          </button>
+        ))}
+      </nav>
+
+      {/* Kandungan Modul Aktif */}
+      <div className="mt-6 print:mt-0">
+        {tab === 'murid' && (
+          <AdminStudentsTab
+            students={dashboard.students}
+            token={token}
+            onRefresh={loadDashboard}
+            onViewSlip={(stu) => {
+              setSlipStudentId(stu.id);
+              setTab('slip');
+              handleGenerateIndividualSlip(stu.id, slipTahun, slipExam, true);
+            }}
+          />
+        )}
+
+        {tab === 'keputusan' && (
+          <AdminResultsTab
+            students={dashboard.students}
+            subjects={dashboard.subjects}
+            settings={dashboard.settings}
+            token={token}
+            onRefresh={loadDashboard}
+            onOpenSlip={(studentId, targetTahun, targetExam) => {
+              setSlipStudentId(studentId);
+              setSlipTahun(targetTahun);
+              setSlipExam(targetExam);
+              setTab('slip');
+              handleGenerateIndividualSlip(studentId, targetTahun, targetExam, false);
+            }}
+          />
+        )}
+
+        {tab === 'slip' && (
+          <div className="space-y-6">
+            <div className="no-print rounded-xl border border-slate-200 bg-white p-5">
+              <h2 className="text-lg font-bold text-[#0F2957]">Penjanaan Slip Keputusan Individu</h2>
+              <p className="text-sm text-slate-500">
+                Pilih murid, tahun dan peperiksaan untuk memaparkan, mencetak atau memuat turun slip PDF.
+              </p>
+
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-4">
+                <select
+                  value={slipStudentId}
+                  onChange={(e) => setSlipStudentId(e.target.value)}
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm sm:col-span-2"
+                >
+                  {dashboard.students.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.nama} ({s.kelas})
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={slipTahun}
+                  onChange={(e) => setSlipTahun(e.target.value)}
+                  className="font-mono-tabular rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                >
+                  {dashboard.settings.senaraiTahun.map((y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={slipExam}
+                  onChange={(e) => setSlipExam(e.target.value)}
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                >
+                  {dashboard.settings.senaraiPeperiksaan.map((ex) => (
+                    <option key={ex.kod} value={ex.kod}>
+                      {ex.kod}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="mt-4 flex justify-end">
+                <button
+                  type="button"
+                  disabled={slipLoading}
+                  onClick={() => handleGenerateIndividualSlip(slipStudentId, slipTahun, slipExam)}
+                  className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
+                >
+                  <Printer className="h-4 w-4" />
+                  {slipLoading ? 'Menjana Slip...' : 'Jana & Papar Slip'}
+                </button>
+              </div>
+
+              {slipError && (
+                <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+                  {slipError}
+                </div>
+              )}
+            </div>
+
+            {generatedSlip && (
+              <SlipView
+                slip={generatedSlip}
+                onBack={() => setGeneratedSlip(null)}
+                backLabel="TUTUP PAPARAN SLIP"
+              />
+            )}
+
+            {/* Muat Turun Slip PDF Pukal Mengikut Kelas */}
+            <div className="no-print rounded-xl border border-slate-200 bg-white p-5">
+              <div className="flex flex-col justify-between gap-2 border-b border-slate-200 pb-4 sm:flex-row sm:items-center">
+                <div>
+                  <h2 className="text-base font-bold text-[#0F2957]">
+                    Muat Turun Slip Secara Pukal (PDF) Mengikut Kelas
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Pilih Tahun dan Peperiksaan di atas, kemudian klik butang Muat Turun PDF Pukal pada mana-mana kelas untuk menggabungkan semua slip murid kelas tersebut ke dalam satu fail PDF A4.
+                  </p>
+                </div>
+                <span className="font-mono-tabular text-xs font-semibold text-slate-600 whitespace-nowrap shrink-0">
+                  {slipExam} · {slipTahun}
+                </span>
+              </div>
+
+              {bulkSlipError && (
+                <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+                  {bulkSlipError}
+                </div>
+              )}
+
+              {loadingClassSummaries ? (
+                <div className="flex items-center justify-center py-10">
+                  <Loader2 className="h-5 w-5 animate-spin text-blue-700" />
+                </div>
+              ) : classSummaries.length === 0 ? (
+                <p className="py-8 text-center text-sm text-slate-500">
+                  Tiada kelas mempunyai rekod slip keputusan untuk {slipExam} ({slipTahun}).
+                </p>
+              ) : (
+                <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {classSummaries.map((cls) => (
+                    <div
+                      key={cls.kelas}
+                      className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/70 px-4 py-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-bold text-sm text-[#0F2957] truncate">{cls.kelas}</p>
+                        <p className="font-mono-tabular text-xs text-slate-600">
+                          {cls.tingkatan} · {cls.count} murid
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={downloadingBulkClass !== null}
+                        onClick={() => handleBulkClassDownloadPdf(cls.kelas)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-800 disabled:opacity-60 whitespace-nowrap shrink-0"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        {downloadingBulkClass === cls.kelas ? 'Menjana...' : 'PDF Pukal'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {tab === 'laporan' && <AdminReportsTab settings={dashboard.settings} token={token} />}
+
+        {tab === 'tetapan' && (
+          <AdminSettingsTab
+            settings={dashboard.settings}
+            admins={dashboard.admins}
+            logs={dashboard.logs}
+            backups={dashboard.backups}
+            token={token}
+            onRefresh={loadDashboard}
+          />
+        )}
+      </div>
+    </div>
+  );
+};

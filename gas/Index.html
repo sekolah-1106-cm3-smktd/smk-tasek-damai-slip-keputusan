@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+  <base target="_top">
+  <meta charset="UTF-8">
+  <title>Portal Rasmi Ibu Bapa &amp; Penjaga — SMK Tasek Damai</title>
+  <?!= include('CSS'); ?>
+</head>
+<body>
+  <header class="topbar no-print">
+    <div class="topbar-inner">
+      <div class="brand">SMK TASEK DAMAI, IPOH, PERAK</div>
+      <nav class="nav-links">
+        <a href="#semakan" onclick="paparLaman('semakan'); return false;">Semakan Slip</a>
+        <a href="#pentadbir" onclick="paparLaman('pentadbir'); return false;">Panel Pentadbir</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- HALAMAN UTAMA SEMAKAN -->
+    <section id="view-semakan" class="card">
+      <div class="school-header">
+        <div id="school-logo-box" class="logo-placeholder">SMKTD</div>
+        <p class="kicker">PORTAL RASMI IBU BAPA &amp; PENJAGA</p>
+        <h1>SEMAKAN SLIP KEPUTUSAN</h1>
+        <p class="subtitle" id="lbl-nama-sekolah">SMK TASEK DAMAI, IPOH, PERAK</p>
+      </div>
+
+      <form id="form-semakan" onsubmit="laksanaSemakan(event)">
+        <div class="field">
+          <label for="inp-tahun">TAHUN</label>
+          <select id="inp-tahun" required></select>
+        </div>
+        <div class="field">
+          <label for="inp-exam">JENIS PEPERIKSAAN / UJIAN</label>
+          <select id="inp-exam" required></select>
+        </div>
+        <div class="field">
+          <label for="inp-ic">NO. KAD PENGENALAN (IC) MURID</label>
+          <input type="text" id="inp-ic" placeholder="Contoh: 090722080754" maxlength="14" required>
+          <small class="hint">Contoh IC Ujian: 090722080754 (Percubaan SPM 2026)</small>
+        </div>
+        <div id="semak-error" class="alert-error hidden"></div>
+        <button type="submit" id="btn-semak" class="btn-primary">SEMAK KEPUTUSAN</button>
+      </form>
+    </section>
+
+    <!-- PAPARAN SLIP KEPUTUSAN A4 -->
+    <section id="view-slip" class="card slip-a4 hidden">
+      <div class="slip-header">
+        <h2 id="slip-sekolah">SMK TASEK DAMAI, IPOH, PERAK</h2>
+        <p>SLIP KEPUTUSAN PEPERIKSAAN / UJIAN MURID</p>
+      </div>
+      <div id="slip-bahagian-a" class="info-grid"></div>
+      <table class="slip-table">
+        <thead>
+          <tr>
+            <th>Bil.</th>
+            <th>Mata Pelajaran</th>
+            <th>Markah</th>
+            <th>Gred</th>
+          </tr>
+        </thead>
+        <tbody id="slip-tbody"></tbody>
+      </table>
+      <div id="slip-bahagian-c" class="summary-box"></div>
+      <div class="actions no-print">
+        <button type="button" class="btn-primary" onclick="window.print()">CETAK SLIP KEPUTUSAN</button>
+        <button type="button" class="btn-secondary" onclick="muatTurunPdfGas()">MUAT TURUN PDF</button>
+        <button type="button" class="btn-outline" onclick="kembaliKeUtama()">KEMBALI KE HALAMAN UTAMA</button>
+      </div>
+    </section>
+
+    <!-- PANEL PENTADBIR -->
+    <section id="view-pentadbir" class="card hidden no-print">
+      <h2>Panel Pentadbir Portal</h2>
+      <div id="admin-auth-box">
+        <div class="field">
+          <label for="adm-user">Nama Pengguna</label>
+          <input type="text" id="adm-user" placeholder="pentadbir">
+        </div>
+        <div class="field" id="adm-name-wrap" style="display:none;">
+          <label for="adm-name">Nama Penuh</label>
+          <input type="text" id="adm-name" placeholder="Penyelaras Peperiksaan">
+        </div>
+        <div class="field">
+          <label for="adm-pass">Kata Laluan</label>
+          <input type="password" id="adm-pass" placeholder="Minimum 8 aksara">
+        </div>
+        <div id="adm-error" class="alert-error hidden"></div>
+        <button type="button" id="btn-adm-submit" class="btn-primary" onclick="hantarLogMasukAdmin()">Log Masuk Pentadbir</button>
+      </div>
+
+      <div id="admin-dashboard-box" class="hidden">
+        <div id="adm-stats" class="stats-grid"></div>
+
+        <div class="summary-box" style="margin-top:16px;">
+          <h3 style="margin:0 0 8px 0;">Pautan Fail CSV Google Drive &amp; Jana Slip Terus</h3>
+          <div class="field">
+            <label for="adm-csv-tahun">Tahun &amp; Jenis Peperiksaan</label>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <select id="adm-csv-tahun" style="flex:1;min-width:110px;"></select>
+              <select id="adm-csv-exam" style="flex:2;min-width:180px;"></select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="adm-csv-url">Pautan atau ID Fail CSV Google Drive</label>
+            <input type="text" id="adm-csv-url" placeholder="https://drive.google.com/file/d/.../view atau ID fail Drive">
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-bottom:10px;">
+            <input type="checkbox" id="adm-csv-autosync" checked>
+            Auto-segerak secara automatik semasa semakan ibu bapa
+          </label>
+          <div class="actions" style="margin-top:8px;">
+            <button type="button" class="btn-primary" onclick="pautDanSegerakCsvDrive()">Paut &amp; Segerak CSV Drive</button>
+            <button type="button" class="btn-secondary" onclick="segerakFolderImportData()">Segerak Folder IMPORT DATA</button>
+          </div>
+          <div id="adm-csv-links" class="hint" style="margin-top:10px;"></div>
+        </div>
+
+        <div class="actions" style="margin-top:16px;">
+          <button type="button" class="btn-outline" onclick="ciptaSandaranDrive()">Cipta Sandaran Google Drive</button>
+          <button type="button" class="btn-outline" onclick="logKeluarAdmin()">Log Keluar</button>
+        </div>
+        <div id="adm-status-msg" class="hint" style="margin-top:12px;"></div>
+        <h3 style="margin-top:20px;">Senarai Murid Berdaftar &amp; Jana Slip Terus</h3>
+        <div id="adm-students-list"></div>
+      </div>
+    </section>
+  </main>
+
+  <?!= include('JavaScript'); ?>
+</body>
+</html>

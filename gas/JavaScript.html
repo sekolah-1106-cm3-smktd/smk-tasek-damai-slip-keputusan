@@ -1,0 +1,248 @@
+<script>
+  var stateGas = {
+    lastQuery: null,
+    adminToken: null,
+    needsSetup: false
+  };
+
+  document.addEventListener('DOMContentLoaded', function() {
+    google.script.run.withSuccessHandler(function(cfg) {
+      document.getElementById('lbl-nama-sekolah').textContent = cfg.namaSekolah;
+      var selTahun = document.getElementById('inp-tahun');
+      cfg.senaraiTahun.forEach(function(t) {
+        var opt = document.createElement('option');
+        opt.value = t; opt.textContent = t;
+        selTahun.appendChild(opt);
+      });
+      var selExam = document.getElementById('inp-exam');
+      cfg.senaraiPeperiksaan.forEach(function(e) {
+        var opt = document.createElement('option');
+        opt.value = e; opt.textContent = e;
+        selExam.appendChild(opt);
+      });
+    }).getPublicConfig();
+
+    google.script.run.withSuccessHandler(function(res) {
+      stateGas.needsSetup = res.needsSetup;
+      if (res.needsSetup) {
+        document.getElementById('adm-name-wrap').style.display = 'block';
+        document.getElementById('btn-adm-submit').textContent = 'Daftar Pentadbir Utama';
+      }
+    }).adminAuthStatus();
+  });
+
+  function paparLaman(nama) {
+    document.getElementById('view-semakan').classList.toggle('hidden', nama !== 'semakan');
+    document.getElementById('view-slip').classList.add('hidden');
+    document.getElementById('view-pentadbir').classList.toggle('hidden', nama !== 'pentadbir');
+  }
+
+  function laksanaSemakan(ev) {
+    ev.preventDefault();
+    var tahun = document.getElementById('inp-tahun').value;
+    var exam = document.getElementById('inp-exam').value;
+    var ic = document.getElementById('inp-ic').value;
+    var errBox = document.getElementById('semak-error');
+    var btn = document.getElementById('btn-semak');
+
+    errBox.classList.add('hidden');
+    btn.disabled = true;
+    btn.textContent = 'Sedang menyemak rekod...';
+
+    google.script.run
+      .withSuccessHandler(function(slip) {
+        btn.disabled = false;
+        btn.textContent = 'SEMAK KEPUTUSAN';
+        stateGas.lastQuery = { tahun: tahun, exam: exam, ic: ic };
+        paparSlip(slip);
+      })
+      .withFailureHandler(function(err) {
+        btn.disabled = false;
+        btn.textContent = 'SEMAK KEPUTUSAN';
+        errBox.textContent = err.message || 'Rekod tidak dijumpai.';
+        errBox.classList.remove('hidden');
+      })
+      .semakKeputusanMurid(tahun, exam, ic);
+  }
+
+  function paparSlip(slip) {
+    document.getElementById('view-semakan').classList.add('hidden');
+    document.getElementById('view-slip').classList.remove('hidden');
+
+    var m = slip.maklumatMurid;
+    document.getElementById('slip-bahagian-a').innerHTML =
+      '<div><strong>Nama Murid:</strong> ' + esc(m.nama) + '</div>' +
+      '<div><strong>No. KP (Bertopeng):</strong> ' + esc(m.noIcBertopeng) + '</div>' +
+      '<div><strong>E-mel DELIMa:</strong> ' + esc(m.emelDelima || '—') + '</div>' +
+      '<div><strong>Tingkatan / Kelas:</strong> ' + esc(m.tingkatan + ' · ' + m.kelas) + '</div>' +
+      '<div><strong>Kelas Tahun Depan:</strong> ' + esc(m.kelasTahunDepan || '—') + '</div>' +
+      '<div><strong>Peperiksaan / Tahun:</strong> ' + esc(m.namaPeperiksaan + ' (' + m.tahunPeperiksaan + ')') + '</div>' +
+      '<div><strong>Kedudukan Dalam Kelas:</strong> ' + esc(m.kedudukanKelas || '—') + '</div>' +
+      '<div><strong>Kedudukan Dalam Tingkatan:</strong> ' + esc(m.kedudukanTingkatan || '—') + '</div>' +
+      '<div><strong>Rekod Kehadiran:</strong> ' + esc(m.kehadiran || '—') + '</div>' +
+      '<div><strong>Jumlah Hari Tidak Hadir:</strong> ' + esc(m.jumlahHariTidakHadir ? (/^\d+$/.test(String(m.jumlahHariTidakHadir).trim()) ? m.jumlahHariTidakHadir + ' hari' : m.jumlahHariTidakHadir) : '—') + '</div>';
+
+    var tbody = document.getElementById('slip-tbody');
+    tbody.innerHTML = slip.keputusan.map(function(row) {
+      return '<tr><td>' + row.bil + '</td><td>' + esc(row.mataPelajaran) + '</td><td>' + esc(String(row.markah)) + '</td><td><strong>' + esc(row.gred) + '</strong></td></tr>';
+    }).join('');
+
+    var r = slip.rumusan;
+    document.getElementById('slip-bahagian-c').innerHTML =
+      '<div><strong>Jumlah Mata Pelajaran:</strong> ' + r.jumlahSubjek +
+      ' &nbsp;|&nbsp; <strong>Lulus:</strong> ' + r.bilanganLulus +
+      ' &nbsp;|&nbsp; <strong>Gagal:</strong> ' + r.bilanganGagal +
+      ' &nbsp;|&nbsp; <strong>Purata Markah:</strong> ' + r.purataMarkah + '%</div>' +
+      '<div style="margin-top:6px;"><strong>Ringkasan Pencapaian:</strong> ' + esc(r.ringkasanPencapaian) + '</div>';
+  }
+
+  function kembaliKeUtama() {
+    paparLaman('semakan');
+  }
+
+  function muatTurunPdfGas() {
+    if (!stateGas.lastQuery) return;
+    google.script.run.withSuccessHandler(function(res) {
+      var link = document.createElement('a');
+      link.href = 'data:application/pdf;base64,' + res.base64;
+      link.download = res.fileName;
+      link.click();
+    }).janaDanSimpanPdf(stateGas.lastQuery.tahun, stateGas.lastQuery.exam, stateGas.lastQuery.ic);
+  }
+
+  function hantarLogMasukAdmin() {
+    var user = document.getElementById('adm-user').value;
+    var pass = document.getElementById('adm-pass').value;
+    var errBox = document.getElementById('adm-error');
+    errBox.classList.add('hidden');
+
+    var onOk = function(res) {
+      stateGas.adminToken = res.token;
+      document.getElementById('admin-auth-box').classList.add('hidden');
+      document.getElementById('admin-dashboard-box').classList.remove('hidden');
+      muatDashboardAdmin();
+    };
+    var onFail = function(err) {
+      errBox.textContent = err.message || 'Gagal log masuk.';
+      errBox.classList.remove('hidden');
+    };
+
+    if (stateGas.needsSetup) {
+      var nama = document.getElementById('adm-name').value;
+      google.script.run.withSuccessHandler(onOk).withFailureHandler(onFail).adminSetupFirstAccount(user, nama, pass);
+    } else {
+      google.script.run.withSuccessHandler(onOk).withFailureHandler(onFail).adminLogin(user, pass);
+    }
+  }
+
+  function muatDashboardAdmin() {
+    google.script.run.withSuccessHandler(function(data) {
+      var s = data.stats;
+      document.getElementById('adm-stats').innerHTML =
+        '<div class="stat-item"><small>Jumlah Murid</small><div style="font-size:20px;font-weight:700;">' + s.jumlahMurid + '</div></div>' +
+        '<div class="stat-item"><small>Murid Ada Keputusan</small><div style="font-size:20px;font-weight:700;">' + s.jumlahMuridAdaKeputusan + '</div></div>' +
+        '<div class="stat-item"><small>Rekod Keputusan</small><div style="font-size:20px;font-weight:700;">' + s.jumlahRekodKeputusan + '</div></div>' +
+        '<div class="stat-item"><small>Subjek Aktif</small><div style="font-size:20px;font-weight:700;">' + s.jumlahSubjek + '</div></div>';
+
+      var selT = document.getElementById('adm-csv-tahun');
+      if (selT.options.length === 0 && Array.isArray(data.senaraiTahun)) {
+        data.senaraiTahun.forEach(function(t) {
+          var opt = document.createElement('option');
+          opt.value = t; opt.textContent = t;
+          selT.appendChild(opt);
+        });
+      }
+      var selE = document.getElementById('adm-csv-exam');
+      if (selE.options.length === 0 && Array.isArray(data.senaraiPeperiksaan)) {
+        data.senaraiPeperiksaan.forEach(function(ex) {
+          var opt = document.createElement('option');
+          opt.value = ex; opt.textContent = ex;
+          selE.appendChild(opt);
+        });
+      }
+
+      var linksHtml = (data.csvLinks || []).map(function(l) {
+        return '<div style="padding:4px 0;"><strong>' + esc(l.label) + '</strong> · ' + esc(l.jenisPeperiksaan) + ' ' + esc(l.tahun) + ' (' + (l.studentCount || 0) + ' murid)</div>';
+      }).join('');
+      document.getElementById('adm-csv-links').innerHTML = linksHtml || 'Belum ada pautan fail CSV Drive disimpan.';
+
+      document.getElementById('adm-students-list').innerHTML = data.murid.map(function(m) {
+        var safeIc = String(m.noIc || '').replace(/[^0-9]/g, '');
+        return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #e2e8f0;">' +
+          '<div><strong>' + esc(m.nama) + '</strong> — ' + esc(m.kelas) + (m.emelDelima ? ' <span style="color:#475569;font-size:12px;">(' + esc(m.emelDelima) + ')</span>' : '') + '</div>' +
+          '<button type="button" class="btn-outline" style="padding:5px 10px;font-size:12px;white-space:nowrap;" onclick="janaSlipTerusAdmin(\'' + safeIc + '\')">Jana Slip</button>' +
+        '</div>';
+      }).join('');
+    }).adminGetDashboard(stateGas.adminToken);
+  }
+
+  function pautDanSegerakCsvDrive() {
+    var tahun = document.getElementById('adm-csv-tahun').value;
+    var exam = document.getElementById('adm-csv-exam').value;
+    var url = document.getElementById('adm-csv-url').value;
+    var autoSync = document.getElementById('adm-csv-autosync').checked;
+    var msg = document.getElementById('adm-status-msg');
+    msg.textContent = 'Sedang menyegerak fail CSV Google Drive...';
+    google.script.run
+      .withSuccessHandler(function(res) {
+        msg.textContent = 'Segerak berjaya (' + res.fileName + '): ' + res.totalValidStudents + ' murid dan ' + res.importedResults + ' rekod markah.';
+        document.getElementById('adm-csv-url').value = '';
+        muatDashboardAdmin();
+      })
+      .withFailureHandler(function(err) {
+        msg.textContent = 'Ralat: ' + (err.message || 'Gagal menyegerak CSV Drive.');
+      })
+      .adminLinkAndSyncDriveCsv(stateGas.adminToken, tahun, exam, url, autoSync);
+  }
+
+  function segerakFolderImportData() {
+    var tahun = document.getElementById('adm-csv-tahun').value;
+    var exam = document.getElementById('adm-csv-exam').value;
+    var msg = document.getElementById('adm-status-msg');
+    msg.textContent = 'Sedang membaca fail CSV daripada folder IMPORT DATA...';
+    google.script.run
+      .withSuccessHandler(function(res) {
+        msg.textContent = 'Segerak folder IMPORT DATA selesai: ' + res.totalFiles + ' fail, ' + res.totalStudents + ' murid, ' + res.totalResults + ' markah.';
+        muatDashboardAdmin();
+      })
+      .withFailureHandler(function(err) {
+        msg.textContent = 'Ralat: ' + (err.message || 'Gagal membaca folder IMPORT DATA.');
+      })
+      .adminSyncImportDataFolder(stateGas.adminToken, tahun, exam);
+  }
+
+  function janaSlipTerusAdmin(noIc) {
+    var tahun = document.getElementById('adm-csv-tahun').value;
+    var exam = document.getElementById('adm-csv-exam').value;
+    var msg = document.getElementById('adm-status-msg');
+    msg.textContent = 'Menjana slip keputusan...';
+    google.script.run
+      .withSuccessHandler(function(slip) {
+        stateGas.lastQuery = { tahun: tahun, exam: exam, ic: noIc };
+        msg.textContent = '';
+        paparSlip(slip);
+      })
+      .withFailureHandler(function(err) {
+        msg.textContent = 'Ralat slip: ' + (err.message || 'Tiada rekod keputusan bagi pilihan tahun/peperiksaan tersebut.');
+      })
+      .semakKeputusanMurid(tahun, exam, noIc);
+  }
+
+  function ciptaSandaranDrive() {
+    google.script.run.withSuccessHandler(function(res) {
+      document.getElementById('adm-status-msg').textContent = 'Sandaran dicipta: ' + res.name;
+    }).adminCreateBackup(stateGas.adminToken);
+  }
+
+  function logKeluarAdmin() {
+    stateGas.adminToken = null;
+    document.getElementById('admin-auth-box').classList.remove('hidden');
+    document.getElementById('admin-dashboard-box').classList.add('hidden');
+  }
+
+  function esc(str) {
+    return String(str || '').replace(/[&<>"']/g, function(ch) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch];
+    });
+  }
+</script>
