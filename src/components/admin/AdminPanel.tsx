@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Users,
   FileSpreadsheet,
@@ -86,8 +86,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onConfigUpdated }) => {
   const [restoringSnapshot, setRestoringSnapshot] = useState(false);
   const [recoveryNotice, setRecoveryNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [dismissGasTip, setDismissGasTip] = useState(false);
+  const slipStudentIdRef = useRef(slipStudentId);
+  slipStudentIdRef.current = slipStudentId;
+  const lastSnapshotTimestampRef = useRef<string | null>(null);
 
-  const syncBrowserSnapshotFromServer = useCallback(async (authToken: string) => {
+  const syncBrowserSnapshotFromServer = useCallback(async (authToken: string, updatedMarker?: string) => {
     try {
       const res = await fetch('/api/admin/backups/export-current', {
         headers: { Authorization: `Bearer ${authToken}` },
@@ -108,10 +111,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onConfigUpdated }) => {
         };
         await saveAdminSnapshot(snapshotData);
         setBrowserSnapshot({ id: 'latest', ...snapshotData });
+        if (updatedMarker) {
+          lastSnapshotTimestampRef.current = updatedMarker;
+        }
       }
     } catch {
       // Non-fatal
     }
+  }, []);
+
+  const handleSessionExpired = useCallback(() => {
+    setToken(null);
+    setAdminUser(null);
+    setAuthError('Sesi pentadbir telah tamat. Sila log masuk semula.');
   }, []);
 
   const loadDashboard = useCallback(async () => {
@@ -122,19 +134,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onConfigUpdated }) => {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.status === 401) {
-        setToken(null);
-        setAdminUser(null);
-        setAuthError('Sesi pentadbir telah tamat. Sila log masuk semula.');
+        handleSessionExpired();
         return;
       }
       const data = (await res.json()) as DashboardPayload;
       setDashboard(data);
-      if (!slipStudentId && data.students.length > 0) {
+      if (!slipStudentIdRef.current && data.students.length > 0) {
         setSlipStudentId(data.students[0].id);
       }
       if (data.persistenceStatus?.hasCustomData) {
-        void syncBrowserSnapshotFromServer(token);
+        const currentMarker = data.stats?.tarikhKemasKiniTerakhir || '';
+        if (lastSnapshotTimestampRef.current !== currentMarker) {
+          void syncBrowserSnapshotFromServer(token, currentMarker);
+        }
       } else {
+        lastSnapshotTimestampRef.current = null;
         const saved = await loadAdminSnapshot();
         setBrowserSnapshot(saved);
       }
@@ -142,7 +156,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onConfigUpdated }) => {
     } finally {
       setLoading(false);
     }
-  }, [token, slipStudentId, onConfigUpdated, syncBrowserSnapshotFromServer]);
+  }, [token, onConfigUpdated, syncBrowserSnapshotFromServer, handleSessionExpired]);
 
   const handleRestoreBrowserSnapshot = async () => {
     if (!token || !browserSnapshot?.payload) return;
@@ -591,6 +605,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onConfigUpdated }) => {
             examDatasetSummaries={dashboard.examDatasetSummaries || []}
             token={token}
             onRefresh={loadDashboard}
+            onAuthExpired={handleSessionExpired}
             onOpenSlip={(studentId, targetTahun, targetExam) => {
               setSlipStudentId(studentId);
               setSlipTahun(targetTahun);

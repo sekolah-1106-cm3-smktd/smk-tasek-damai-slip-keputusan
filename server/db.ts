@@ -247,6 +247,26 @@ export function createBackupFile(adminNama: string): { filename: string; created
   };
 }
 
+export function writeRollingSafetyBackup(db: DatabaseSchema): void {
+  if (!hasCustomDatabaseData(db)) return;
+  try {
+    ensureDirs();
+    const targetPath = path.join(BACKUP_DIR, 'SANDARAN_AUTO_TERKINI.json');
+    const tmpPath = `${targetPath}.tmp`;
+    const content = JSON.stringify(db);
+    const fd = fs.openSync(tmpPath, 'w');
+    try {
+      fs.writeFileSync(fd, content, 'utf-8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmpPath, targetPath);
+  } catch {
+    // Non-fatal
+  }
+}
+
 export function listBackupFiles(): Array<{ filename: string; createdAt: string; sizeBytes: number }> {
   ensureDirs();
   const files = fs.readdirSync(BACKUP_DIR).filter((f) => f.endsWith('.json'));
@@ -489,14 +509,19 @@ export function buildStudentSlip(
   db: DatabaseSchema,
   student: StudentRecord,
   tahun: string,
-  jenisPeperiksaan: string
+  jenisPeperiksaan: string,
+  preFilteredResults?: ResultRecord[]
 ): StudentSlipResponse | null {
-  const matchingResults = db.KEPUTUSAN.filter(
-    (r) =>
-      r.muridId === student.id &&
-      r.tahun === tahun &&
-      r.jenisPeperiksaan.toUpperCase() === jenisPeperiksaan.toUpperCase()
-  );
+  const cleanTahun = String(tahun).trim();
+  const cleanExam = String(jenisPeperiksaan).trim().toUpperCase();
+  const matchingResults =
+    preFilteredResults ??
+    db.KEPUTUSAN.filter(
+      (r) =>
+        r.muridId === student.id &&
+        r.tahun === cleanTahun &&
+        r.jenisPeperiksaan.toUpperCase() === cleanExam
+    );
 
   if (matchingResults.length === 0) {
     return null;
@@ -651,12 +676,31 @@ export function verifyPassword(password: string, storedHash: string, salt: strin
   return crypto.timingSafeEqual(derived, storedBuf);
 }
 
-const FALLBACK_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+const SESSION_SECRET_FILE = path.join(DATA_DIR, '.session-secret');
+let cachedFallbackSecret: string | null = null;
 
 function getSessionSecret(): string {
-  return process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim() !== ''
-    ? process.env.SESSION_SECRET.trim()
-    : FALLBACK_SESSION_SECRET;
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim() !== '') {
+    return process.env.SESSION_SECRET.trim();
+  }
+  if (cachedFallbackSecret) return cachedFallbackSecret;
+  ensureDirs();
+  try {
+    if (fs.existsSync(SESSION_SECRET_FILE)) {
+      const saved = fs.readFileSync(SESSION_SECRET_FILE, 'utf-8').trim();
+      if (saved.length >= 32) {
+        cachedFallbackSecret = saved;
+        return saved;
+      }
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(SESSION_SECRET_FILE, generated, { encoding: 'utf-8', mode: 0o600 });
+    cachedFallbackSecret = generated;
+    return generated;
+  } catch {
+    cachedFallbackSecret = crypto.randomBytes(32).toString('hex');
+    return cachedFallbackSecret;
+  }
 }
 
 export interface AdminTokenPayload {

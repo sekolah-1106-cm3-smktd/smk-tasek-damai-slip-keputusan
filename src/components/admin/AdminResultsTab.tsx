@@ -32,6 +32,7 @@ interface AdminResultsTabProps {
   examDatasetSummaries?: ExamDatasetSummary[];
   token: string;
   onRefresh: () => Promise<void>;
+  onAuthExpired?: () => void;
   onOpenSlip?: (studentId: string, tahun: string, exam: string) => void;
 }
 
@@ -86,6 +87,7 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
   examDatasetSummaries = [],
   token,
   onRefresh,
+  onAuthExpired,
   onOpenSlip,
 }) => {
   const [mode, setMode] = useState<SubMode>('csv');
@@ -97,6 +99,25 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
   );
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
+
+  const parseApiResponse = useCallback(
+    async (res: Response): Promise<any> => {
+      if (res.status === 401) {
+        onAuthExpired?.();
+        throw new Error('Sesi pentadbir telah tamat. Sila log masuk semula.');
+      }
+      const text = await res.text();
+      if (!text) return {};
+      try {
+        return JSON.parse(text);
+      } catch {
+        throw new Error(
+          `Pelayan memulangkan respons tidak sah (Kod HTTP ${res.status}). Sila cuba sebentar lagi.`
+        );
+      }
+    },
+    [onAuthExpired]
+  );
 
   // Individual editing state
   const [selectedStudentId, setSelectedStudentId] = useState(students[0]?.id || '');
@@ -137,6 +158,10 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
   const [csvLinks, setCsvLinks] = useState<CsvDriveLinkConfig[]>(settings.csvDriveLinks || []);
   const [csvText, setCsvText] = useState('');
   const [csvFileName, setCsvFileName] = useState('');
+  const [csvPreviewInfo, setCsvPreviewInfo] = useState<{
+    rowsCount: number;
+    firstHeaders: string[];
+  } | null>(null);
   const [csvMarkDummy, setCsvMarkDummy] = useState(false);
 
   // Instant slip generation table state
@@ -371,7 +396,7 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
           rows,
         }),
       });
-      const data = await res.json();
+      const data = await parseApiResponse(res);
       if (!res.ok) {
         setFeedback({ type: 'err', text: data.error || 'Gagal menyimpan kemas kini berkumpulan.' });
         return;
@@ -381,6 +406,11 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
         text: `Kemas kini berkumpulan selesai: ${data.count} rekod markah disimpan.`,
       });
       await onRefresh();
+    } catch (err: any) {
+      setFeedback({
+        type: 'err',
+        text: err?.message || 'Ralat rangkaian semasa menyimpan markah berkumpulan.',
+      });
     } finally {
       setSaving(false);
     }
@@ -410,7 +440,7 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
           saveLink: true,
         }),
       });
-      const data = await res.json();
+      const data = await parseApiResponse(res);
       if (!res.ok) {
         setFeedback({ type: 'err', text: data.error || 'Gagal menyegerakkan pautan CSV Google Drive.' });
         return;
@@ -424,8 +454,11 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
       });
       await onRefresh();
       await loadExamSlipList();
-    } catch {
-      setFeedback({ type: 'err', text: 'Ralat rangkaian semasa menghubungi Google Drive.' });
+    } catch (err: any) {
+      setFeedback({
+        type: 'err',
+        text: err?.message || 'Ralat rangkaian semasa menghubungi Google Drive.',
+      });
     } finally {
       setSaving(false);
     }
@@ -443,7 +476,7 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
         },
         body: JSON.stringify({ linkId }),
       });
-      const data = await res.json();
+      const data = await parseApiResponse(res);
       if (!res.ok) {
         setFeedback({ type: 'err', text: data.error || 'Gagal menyegerakkan semula pautan CSV.' });
         if (Array.isArray(data.links)) setCsvLinks(data.links);
@@ -456,6 +489,11 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
       });
       await onRefresh();
       await loadExamSlipList();
+    } catch (err: any) {
+      setFeedback({
+        type: 'err',
+        text: err?.message || 'Ralat rangkaian semasa menyegerakkan semula pautan CSV.',
+      });
     } finally {
       setSaving(false);
     }
@@ -469,13 +507,18 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });
-      const data = await res.json();
+      const data = await parseApiResponse(res);
       if (!res.ok) {
         setFeedback({ type: 'err', text: data.error || 'Gagal memadam pautan CSV.' });
         return;
       }
       setCsvLinks(data.links || []);
       setFeedback({ type: 'ok', text: 'Pautan CSV Google Drive telah dipadam.' });
+    } catch (err: any) {
+      setFeedback({
+        type: 'err',
+        text: err?.message || 'Ralat rangkaian semasa memadam pautan CSV.',
+      });
     } finally {
       setSaving(false);
     }
@@ -497,7 +540,7 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
           jenisPeperiksaan: exam,
         }),
       });
-      const data = await res.json();
+      const data = await parseApiResponse(res);
       if (!res.ok) {
         setFeedback({ type: 'err', text: data.error || 'Gagal memuatkan fail CSV rasmi sekolah.' });
         return;
@@ -508,6 +551,11 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
       });
       await onRefresh();
       await loadExamSlipList();
+    } catch (err: any) {
+      setFeedback({
+        type: 'err',
+        text: err?.message || 'Ralat rangkaian semasa memuatkan fail CSV rasmi sekolah.',
+      });
     } finally {
       setSaving(false);
     }
@@ -515,11 +563,37 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
 
   const handleCsvFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+    setFeedback(null);
     setCsvFileName(file.name);
     const reader = new FileReader();
+    reader.onerror = () => {
+      setCsvText('');
+      setCsvPreviewInfo(null);
+      setFeedback({
+        type: 'err',
+        text: `Gagal membaca fail "${file.name}". Pastikan fail tidak rosak dan disimpan sebagai CSV.`,
+      });
+    };
     reader.onload = () => {
-      setCsvText(String(reader.result || ''));
+      const content = String(reader.result || '');
+      setCsvText(content);
+      const nonEmptyLines = content
+        .replace(/^\uFEFF/, '')
+        .split(/\r\n|\n|\r/)
+        .filter((l) => l.trim() !== '');
+      const headerLine = nonEmptyLines[0] || '';
+      const delim = headerLine.includes(';') && !headerLine.includes(',') ? ';' : ',';
+      const firstHeaders = headerLine
+        .split(delim)
+        .map((h) => h.replace(/^"|"$/g, '').trim())
+        .filter(Boolean)
+        .slice(0, 6);
+      setCsvPreviewInfo({
+        rowsCount: Math.max(0, nonEmptyLines.length - 1),
+        firstHeaders,
+      });
     };
     reader.readAsText(file, 'utf-8');
   };
@@ -545,7 +619,7 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
           markAsDummy: csvMarkDummy,
         }),
       });
-      const data = await res.json();
+      const data = await parseApiResponse(res);
       if (!res.ok) {
         setFeedback({ type: 'err', text: data.error || 'Gagal mengimport fail CSV.' });
         return;
@@ -559,21 +633,36 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
       });
       setCsvText('');
       setCsvFileName('');
+      setCsvPreviewInfo(null);
       await onRefresh();
       await loadExamSlipList();
+    } catch (err: any) {
+      setFeedback({
+        type: 'err',
+        text:
+          err?.message ||
+          'Ralat semasa menyimpan data CSV ke pelayan. Data CSV masih dikekalkan dalam borang — sila cuba semula.',
+      });
     } finally {
       setSaving(false);
     }
   };
 
   const handleDownloadBackupNow = async () => {
-    const res = await fetch('/api/admin/backups/export-current', {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!res.ok) return;
-    const data = await res.json();
-    if (data?.payload) {
-      downloadJsonBackup(data.payload);
+    try {
+      const res = await fetch('/api/admin/backups/export-current', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await parseApiResponse(res);
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: data.error || 'Gagal mengeksport sandaran.' });
+        return;
+      }
+      if (data?.payload) {
+        downloadJsonBackup(data.payload);
+      }
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.message || 'Ralat rangkaian semasa memuat turun sandaran.' });
     }
   };
 
@@ -586,12 +675,14 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
         )}&jenisPeperiksaan=${encodeURIComponent(exam)}`,
         { headers: { Authorization: `Bearer ${token}` } }
       );
-      const data = await res.json();
+      const data = await parseApiResponse(res);
       if (!res.ok) {
         setFeedback({ type: 'err', text: data.error || 'Gagal menjana PDF slip murid.' });
         return;
       }
       await generateResultSlipPdf(data as StudentSlipResponse);
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.message || 'Ralat rangkaian semasa menjana PDF slip murid.' });
     } finally {
       setDownloadingPdfId(null);
     }
@@ -1061,11 +1152,34 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
                 <input type="file" accept=".csv,text/csv" onChange={handleCsvFile} className="hidden" />
               </label>
               {csvFileName && (
-                <p className="mt-2 text-xs font-medium text-slate-700">
-                  Fail dipilih: <strong>{csvFileName}</strong>
-                </p>
+                <div className="mt-2.5 space-y-1">
+                  <p className="text-xs font-medium text-slate-700">
+                    Fail dipilih: <strong>{csvFileName}</strong>
+                  </p>
+                  {csvPreviewInfo && (
+                    <p className="font-mono-tabular text-[11px] text-slate-600">
+                      <strong className="text-[#0F2957]">{csvPreviewInfo.rowsCount} baris data</strong> dikesan · Sasaran:{' '}
+                      <strong className="text-blue-700">{exam} ({tahun})</strong>
+                      {csvPreviewInfo.firstHeaders.length > 0 && (
+                        <> · Lajur: {csvPreviewInfo.firstHeaders.join(', ')}</>
+                      )}
+                    </p>
+                  )}
+                </div>
               )}
             </div>
+
+            {feedback && (
+              <div
+                className={`rounded-lg border px-4 py-3 text-sm ${
+                  feedback.type === 'ok'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    : 'border-rose-200 bg-rose-50 text-rose-800'
+                }`}
+              >
+                {feedback.text}
+              </div>
+            )}
 
             <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
               <label className="flex items-center gap-2 text-xs text-slate-700">
@@ -1084,7 +1198,7 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
                 className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60 whitespace-nowrap"
               >
                 <Upload className="h-4 w-4" />
-                {saving ? 'Mengimport...' : 'Jalankan Import CSV'}
+                {saving ? 'Mengimport & Menyimpan...' : `Jalankan Import CSV (${exam} ${tahun})`}
               </button>
             </div>
           </div>

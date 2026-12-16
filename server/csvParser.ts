@@ -9,6 +9,34 @@ import { computeGradeFromScale, getGradeScaleForStudent } from './seed';
  * and school RESULT_UASA_DAN_PAT CSV format.
  */
 
+function detectCsvDelimiter(csvText: string): ',' | ';' | '\t' {
+  const cleanText = csvText.replace(/^\uFEFF/, '');
+  let inQuotes = false;
+  let commaCount = 0;
+  let semiCount = 0;
+  let tabCount = 0;
+
+  for (let i = 0; i < cleanText.length; i++) {
+    const ch = cleanText[i];
+    if (ch === '"') {
+      if (inQuotes && cleanText[i + 1] === '"') {
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (!inQuotes) {
+      if (ch === '\n' || ch === '\r') break;
+      if (ch === ',') commaCount++;
+      else if (ch === ';') semiCount++;
+      else if (ch === '\t') tabCount++;
+    }
+  }
+
+  if (semiCount > commaCount && semiCount >= tabCount) return ';';
+  if (tabCount > commaCount && tabCount > semiCount) return '\t';
+  return ',';
+}
+
 export function parseCsvRows(csvText: string): string[][] {
   const rows: string[][] = [];
   let currentRow: string[] = [];
@@ -16,6 +44,7 @@ export function parseCsvRows(csvText: string): string[][] {
   let inQuotes = false;
 
   const cleanText = csvText.replace(/^\uFEFF/, '');
+  const delimiter = detectCsvDelimiter(cleanText);
 
   for (let i = 0; i < cleanText.length; i++) {
     const char = cleanText[i];
@@ -33,7 +62,7 @@ export function parseCsvRows(csvText: string): string[][] {
     } else {
       if (char === '"') {
         inQuotes = true;
-      } else if (char === ',') {
+      } else if (char === delimiter) {
         currentRow.push(currentCell.trim());
         currentCell = '';
       } else if (char === '\r' && nextChar === '\n') {
@@ -76,9 +105,12 @@ export const CSV_SUBJECT_HEADER_MAP: Record<string, { kod: string; nama: string 
   'PRINSIP PERAKAUNAN': { kod: 'PA', nama: 'Prinsip Perakaunan' },
   'REKA BENTUK TEKNOLOGI': { kod: 'RBT', nama: 'Reka Bentuk Teknologi' },
   'REKA BENTUK DAN TEKNOLOGI': { kod: 'RBT', nama: 'Reka Bentuk Teknologi' },
+  'ASAS SAINS KOMPUTER': { kod: 'ASK', nama: 'Asas Sains Komputer' },
   'GEOGRAFI': { kod: 'GEO', nama: 'Geografi' },
   'KESUSASTERAAN MELAYU KOMUNIKATIF': { kod: 'KMK', nama: 'Kesusasteraan Melayu Komunikatif' },
   'BAHASA TAMIL': { kod: 'BT', nama: 'Bahasa Tamil' },
+  'BAHASA CINA': { kod: 'BC', nama: 'Bahasa Cina' },
+  'BAHASA ARAB': { kod: 'BA', nama: 'Bahasa Arab' },
   'AMALAN BAHASA MELAYU': { kod: 'ABM', nama: 'Amalan Bahasa Melayu' },
   'KESUSASTERAAN TAMIL': { kod: 'KT', nama: 'Kesusasteraan Tamil' },
   'MATEMATIK ALIRAN KEMAHIRAN': { kod: 'MAK', nama: 'Matematik Aliran Kemahiran' },
@@ -87,14 +119,53 @@ export const CSV_SUBJECT_HEADER_MAP: Record<string, { kod: string; nama: string 
   'SAINS': { kod: 'SNS', nama: 'Sains' },
   'PENDIDIKAN SENI VISUAL': { kod: 'PSV', nama: 'Pendidikan Seni Visual' },
   'PENDIDIKAN JASMANI DAN PENDIDIKAN KESIHATAN': { kod: 'PJPK', nama: 'Pendidikan Jasmani dan Pendidikan Kesihatan' },
+  'PENDIDIKAN JASMANI & PENDIDIKAN KESIHATAN': { kod: 'PJPK', nama: 'Pendidikan Jasmani dan Pendidikan Kesihatan' },
+  'PENDIDIKAN JASMANI DAN KESIHATAN': { kod: 'PJPK', nama: 'Pendidikan Jasmani dan Pendidikan Kesihatan' },
+  'MAHARAT AL-QURAN': { kod: 'MAQ', nama: 'Maharat al-Quran' },
+  'HIFZ AL-QURAN': { kod: 'HAQ', nama: 'Hifz al-Quran' },
 };
 
-export function inferTingkatanFromKelas(kelas: string): string {
-  const match = kelas.trim().match(/^([1-5]|P)/i);
-  if (!match) return 'Tingkatan 5';
-  const token = match[1].toUpperCase();
-  if (token === 'P') return 'Peralihan';
-  return `Tingkatan ${token}`;
+const SHORT_CODE_SUBJECT_MAP: Record<string, { kod: string; nama: string }> = {
+  BM: { kod: 'BM', nama: 'Bahasa Melayu' },
+  BI: { kod: 'BI', nama: 'Bahasa Inggeris' },
+  MAT: { kod: 'MAT', nama: 'Matematik' },
+  SEJ: { kod: 'SEJ', nama: 'Sejarah' },
+  PI: { kod: 'PI', nama: 'Pendidikan Islam' },
+  PM: { kod: 'PM', nama: 'Pendidikan Moral' },
+  SNS: { kod: 'SNS', nama: 'Sains' },
+  SN: { kod: 'SNS', nama: 'Sains' },
+  RBT: { kod: 'RBT', nama: 'Reka Bentuk Teknologi' },
+  ASK: { kod: 'ASK', nama: 'Asas Sains Komputer' },
+  GEO: { kod: 'GEO', nama: 'Geografi' },
+  PSV: { kod: 'PSV', nama: 'Pendidikan Seni Visual' },
+  PJPK: { kod: 'PJPK', nama: 'Pendidikan Jasmani dan Pendidikan Kesihatan' },
+  BC: { kod: 'BC', nama: 'Bahasa Cina' },
+  BT: { kod: 'BT', nama: 'Bahasa Tamil' },
+  BA: { kod: 'BA', nama: 'Bahasa Arab' },
+  ABM: { kod: 'ABM', nama: 'Amalan Bahasa Melayu' },
+};
+
+export function normalizeTingkatanLabel(raw: string): string | null {
+  const upper = raw.replace(/\s+/g, ' ').trim().toUpperCase();
+  if (!upper) return null;
+  if (upper.includes('PERALIHAN') || /^P(\s|-|$)/.test(upper)) {
+    return 'Peralihan';
+  }
+  const explicitMatch = upper.match(/^(?:TINGKATAN|TING|FORM|T|F)?\s*([1-5])(?:\b|[^0-9]|$)/);
+  if (explicitMatch) {
+    return `Tingkatan ${explicitMatch[1]}`;
+  }
+  return null;
+}
+
+export function inferTingkatanFromKelas(kelas: string, explicitTingkatan?: string): string {
+  const fromKelas = normalizeTingkatanLabel(kelas);
+  if (fromKelas) return fromKelas;
+  if (explicitTingkatan) {
+    const fromCol = normalizeTingkatanLabel(explicitTingkatan);
+    if (fromCol) return fromCol;
+  }
+  return 'Tingkatan 5';
 }
 
 export function inferPakejFromKelas(kelas: string): string {
@@ -318,15 +389,44 @@ export function importCsvIntoDatabase(
     throw new Error('Fail CSV kosong atau tidak mengandungi baris data.');
   }
 
-  const headers = parsedRows[0].map((h) => h.trim().toUpperCase());
+  const headers = parsedRows[0].map((h) => h.replace(/\s+/g, ' ').trim().toUpperCase());
   const now = new Date().toISOString();
 
   const colIdx = {
-    idMurid: headers.findIndex((h) => h === 'ID MURID' || h === 'ID_MURID'),
-    nama: headers.findIndex((h) => h === 'NAMA PELAJAR' || h === 'NAMA MURID' || h === 'NAMA'),
-    ic: headers.findIndex((h) => h === 'IC MURID' || h === 'NO IC' || h === 'NO. KP' || h === 'IC'),
-    emel: headers.findIndex((h) => h.includes('E-MEL') || h.includes('EMEL DELIMA') || h.includes('EMAIL')),
-    kelas: headers.findIndex((h) => h === 'KELAS'),
+    idMurid: headers.findIndex(
+      (h) => h === 'ID MURID' || h === 'ID_MURID' || h === 'ID PELAJAR' || h === 'NO APDM' || h === 'ID APDM'
+    ),
+    nama: headers.findIndex(
+      (h) =>
+        h === 'NAMA PELAJAR' ||
+        h === 'NAMA MURID' ||
+        h === 'NAMA' ||
+        h === 'NAMA PENUH' ||
+        h === 'NAMA CALON' ||
+        h === 'NAMA_PELAJAR' ||
+        h === 'NAMA_MURID'
+    ),
+    ic: headers.findIndex(
+      (h) =>
+        h === 'IC MURID' ||
+        h === 'NO IC' ||
+        h === 'NO. IC' ||
+        h === 'NO_IC' ||
+        h === 'IC' ||
+        h === 'NO. KP' ||
+        h === 'NO KP' ||
+        h === 'NOKP' ||
+        h === 'NO_KP' ||
+        h === 'NO. K/P' ||
+        h === 'NO K/P' ||
+        h === 'NO. KAD PENGENALAN' ||
+        h === 'NO KAD PENGENALAN' ||
+        h === 'KAD PENGENALAN' ||
+        h === 'IC PELAJAR'
+    ),
+    emel: headers.findIndex((h) => h.includes('E-MEL') || h.includes('EMEL DELIMA') || h.includes('EMAIL') || h === 'EMEL'),
+    tingkatan: headers.findIndex((h) => h === 'TINGKATAN' || h === 'TING'),
+    kelas: headers.findIndex((h) => h === 'KELAS' || h === 'NAMA KELAS'),
     kelasTahunDepan: headers.findIndex(
       (h) =>
         h === 'KELAS TAHUN DEPAN' ||
@@ -340,63 +440,129 @@ export function importCsvIntoDatabase(
     jumlahHariTidakHadir: headers.findIndex(
       (h) => h === 'JUMLAH HARI TIDAK HADIR' || h === 'HARI TIDAK HADIR' || h === 'TIDAK HADIR'
     ),
-    kedudukanKelas: headers.findIndex((h) => h === 'KEDUDUKAN DALAM KELAS'),
+    kedudukanKelas: headers.findIndex((h) => h === 'KEDUDUKAN DALAM KELAS' || h === 'KED. KELAS'),
     jumlahMurid: headers.findIndex((h) => h === 'JUMLAH MURID'),
-    kedudukanTingkatan: headers.findIndex((h) => h === 'KEDUDUKAN DALAM TINGKATAN'),
+    kedudukanTingkatan: headers.findIndex((h) => h === 'KEDUDUKAN DALAM TINGKATAN' || h === 'KED. TINGKATAN'),
     guruKelas: headers.findIndex((h) => h === 'GURU KELAS'),
     ulasan: headers.findIndex((h) => h === 'ULASAN GURU KELAS' || h === 'ULASAN'),
   };
 
   if (colIdx.nama === -1 || colIdx.ic === -1) {
+    const sampleHeaders = headers.filter(Boolean).slice(0, 8).join(', ');
     throw new Error(
-      'Lajur wajib NAMA PELAJAR/NAMA MURID dan IC MURID/NO IC tidak ditemui dalam fail CSV.'
+      `Lajur wajib Nama (cth: NAMA PELAJAR/NAMA MURID) dan No. Kad Pengenalan (cth: IC MURID/NO. KP) tidak ditemui dalam fail CSV. Lajur dikesan: [${sampleHeaders}].`
     );
   }
 
   const subjectCols: Array<{ markCol: number; gradeCol: number; kod: string; nama: string }> = [];
+  const usedMarkCols = new Set<number>();
+  const usedSubjectCodes = new Set<string>();
+
   for (const [headerName, meta] of Object.entries(CSV_SUBJECT_HEADER_MAP)) {
     const markCol = headers.findIndex((h) => h === headerName);
-    if (markCol !== -1) {
+    if (markCol !== -1 && !usedMarkCols.has(markCol)) {
       let gradeCol = headers.findIndex(
         (h) => h === `${headerName}GRED` || h === `${headerName} GRED`
       );
       if (gradeCol === -1 && headers[markCol + 1]?.includes('GRED')) {
         gradeCol = markCol + 1;
       }
+      usedMarkCols.add(markCol);
+      usedSubjectCodes.add(meta.kod);
       subjectCols.push({ markCol, gradeCol, kod: meta.kod, nama: meta.nama });
     }
   }
 
-  const normalizeIcLocal = (raw: string) => {
-    const digits = raw.replace(/^'+/, '').replace(/[\s-]/g, '').trim();
-    if (/^\d{11}$/.test(digits)) {
-      return `0${digits}`;
+  for (const [shortCode, meta] of Object.entries(SHORT_CODE_SUBJECT_MAP)) {
+    if (usedSubjectCodes.has(meta.kod)) continue;
+    const markCol = headers.findIndex((h) => h === shortCode);
+    if (markCol !== -1 && !usedMarkCols.has(markCol)) {
+      let gradeCol = headers.findIndex(
+        (h) => h === `${shortCode}GRED` || h === `${shortCode} GRED`
+      );
+      if (gradeCol === -1 && headers[markCol + 1]?.includes('GRED')) {
+        gradeCol = markCol + 1;
+      }
+      usedMarkCols.add(markCol);
+      usedSubjectCodes.add(meta.kod);
+      subjectCols.push({ markCol, gradeCol, kod: meta.kod, nama: meta.nama });
     }
-    return digits;
+  }
+
+  // Ensure any newly encountered subjects exist in db.SUBJEK so slips/reports recognize them
+  const knownSubjectCodes = new Set(db.SUBJEK.map((s) => s.kod.toUpperCase()));
+  for (const sc of subjectCols) {
+    if (!knownSubjectCodes.has(sc.kod.toUpperCase())) {
+      db.SUBJEK.push({
+        kod: sc.kod,
+        nama: sc.nama,
+        kategori: 'TERAS',
+        aktif: true,
+      });
+      knownSubjectCodes.add(sc.kod.toUpperCase());
+    }
+  }
+
+  const normalizeIcLocal = (raw: string) => {
+    const cleaned = raw
+      .replace(/\u00A0/g, '')
+      .replace(/^['"]+|['"]+$/g, '')
+      .replace(/\.0+$/, '')
+      .replace(/[\s-]/g, '')
+      .trim();
+    if (/^\d{11}$/.test(cleaned)) {
+      return `0${cleaned}`;
+    }
+    return cleaned;
   };
+
   let importedStudents = 0;
   let updatedStudents = 0;
   let importedResults = 0;
   let skippedRows = 0;
   const syncedStudentIdSet = new Set<string>();
+  let firstSkippedSample: { nama: string; rawIc: string } | null = null;
 
   const cleanTahun = String(tahun).trim();
   const cleanExam = String(jenisPeperiksaan).trim().toUpperCase();
   const examKey = getExamKey(cleanTahun, cleanExam);
 
+  // Build O(1) lookup indices before looping
+  const studentByIcMap = new Map<string, StudentRecord>();
+  for (const m of db.MURID) {
+    const icKey = normalizeIcLocal(m.noIc);
+    if (icKey && !studentByIcMap.has(icKey)) {
+      studentByIcMap.set(icKey, m);
+    }
+  }
+
+  const resultIndexMap = new Map<string, number>();
+  for (let i = 0; i < db.KEPUTUSAN.length; i++) {
+    const k = db.KEPUTUSAN[i];
+    if (k.tahun === cleanTahun && k.jenisPeperiksaan.toUpperCase() === cleanExam) {
+      resultIndexMap.set(`${k.muridId}|${k.subjekKod}`, i);
+    }
+  }
+
   for (let r = 1; r < parsedRows.length; r++) {
     const row = parsedRows[r];
     const rawName = (row[colIdx.nama] || '').trim();
-    const rawIc = normalizeIcLocal(row[colIdx.ic] || '');
+    const rawIcInput = (row[colIdx.ic] || '').trim();
+    const rawIc = normalizeIcLocal(rawIcInput);
     if (!rawName || !/^\d{12}$/.test(rawIc)) {
       skippedRows++;
+      if (!firstSkippedSample && (rawName || rawIcInput)) {
+        firstSkippedSample = { nama: rawName || '(kosong)', rawIc: rawIcInput || '(kosong)' };
+      }
       continue;
     }
 
-    const kelas = colIdx.kelas !== -1 ? (row[colIdx.kelas] || '').trim().toUpperCase() : 'UMUM';
+    const explicitTingkatan = colIdx.tingkatan !== -1 ? (row[colIdx.tingkatan] || '').trim() : '';
+    const rawKelas = colIdx.kelas !== -1 ? (row[colIdx.kelas] || '').trim().toUpperCase() : '';
+    const kelas = rawKelas || (explicitTingkatan ? explicitTingkatan.toUpperCase() : 'UMUM');
     const kelasTahunDepan =
       colIdx.kelasTahunDepan !== -1 ? (row[colIdx.kelasTahunDepan] || '').trim().toUpperCase() : '';
-    const tingkatan = inferTingkatanFromKelas(kelas);
+    const tingkatan = inferTingkatanFromKelas(kelas, explicitTingkatan);
     const pakej = inferPakejFromKelas(kelas);
     const emelDelima = colIdx.emel !== -1 ? (row[colIdx.emel] || '').trim() : '';
     const guruKelas = colIdx.guruKelas !== -1 ? (row[colIdx.guruKelas] || '').trim() : '';
@@ -423,9 +589,7 @@ export function importCsvIntoDatabase(
     const kedudukanTingkatan =
       colIdx.kedudukanTingkatan !== -1 ? (row[colIdx.kedudukanTingkatan] || '').trim() : '';
 
-    let student: StudentRecord | undefined = db.MURID.find(
-      (m) => normalizeIcLocal(m.noIc) === rawIc
-    );
+    let student: StudentRecord | undefined = studentByIcMap.get(rawIc);
 
     const existingExamProfile = student?.examProfiles?.[examKey];
     const nextExamProfile: StudentExamProfile = {
@@ -468,6 +632,7 @@ export function importCsvIntoDatabase(
         isDummy: Boolean(markAsDummy),
       };
       db.MURID.push(student);
+      studentByIcMap.set(rawIc, student);
       importedStudents++;
     } else {
       student.nama = upperName;
@@ -497,6 +662,7 @@ export function importCsvIntoDatabase(
     }
 
     syncedStudentIdSet.add(student.id);
+    const activeScale = getGradeScaleForStudent(tingkatan, db.TETAPAN);
 
     for (const sc of subjectCols) {
       const rawMark = (row[sc.markCol] || '').trim();
@@ -510,18 +676,12 @@ export function importCsvIntoDatabase(
       }
 
       const rawGrade = sc.gradeCol !== -1 ? (row[sc.gradeCol] || '').trim().toUpperCase() : '';
-      const activeScale = getGradeScaleForStudent(tingkatan, db.TETAPAN);
       const gred = rawGrade || computeGradeFromScale(markah, activeScale);
 
-      const existingIdx = db.KEPUTUSAN.findIndex(
-        (k) =>
-          k.muridId === student!.id &&
-          k.tahun === cleanTahun &&
-          k.jenisPeperiksaan.toUpperCase() === cleanExam &&
-          k.subjekKod === sc.kod
-      );
+      const resKey = `${student.id}|${sc.kod}`;
+      const existingIdx = resultIndexMap.get(resKey);
 
-      if (existingIdx !== -1) {
+      if (existingIdx !== undefined) {
         db.KEPUTUSAN[existingIdx] = {
           ...db.KEPUTUSAN[existingIdx],
           markah,
@@ -542,6 +702,7 @@ export function importCsvIntoDatabase(
           updatedAt: now,
         };
       } else {
+        const newIdx = db.KEPUTUSAN.length;
         db.KEPUTUSAN.push({
           id: `res-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
           muridId: student.id,
@@ -566,9 +727,19 @@ export function importCsvIntoDatabase(
           kelasTahunDepan,
           updatedAt: now,
         });
+        resultIndexMap.set(resKey, newIdx);
       }
       importedResults++;
     }
+  }
+
+  if (syncedStudentIdSet.size === 0) {
+    const sampleHint = firstSkippedSample
+      ? ` Contoh baris pertama yang diabaikan: Nama="${firstSkippedSample.nama}", IC="${firstSkippedSample.rawIc}".`
+      : '';
+    throw new Error(
+      `Tiada satu pun rekod murid yang sah ditemui dalam fail CSV (${skippedRows} baris diabaikan). Pastikan lajur No. Kad Pengenalan mengandungi 12 digit angka yang sah dan tidak ditukar menjadi format saintifik oleh Excel.${sampleHint}`
+    );
   }
 
   return {

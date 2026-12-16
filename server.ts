@@ -41,6 +41,7 @@ import {
   validateGasWebAppUrl,
   verifyAdminToken,
   verifyPassword,
+  writeRollingSafetyBackup,
 } from './server/db';
 import { computeGradeFromScale, getGradeScaleForStudent, isLowerSecondaryForm } from './server/seed';
 import type {
@@ -955,6 +956,7 @@ async function startServer() {
         `Mengimport ${summary.importedStudents} murid baharu, mengemas kini ${summary.updatedStudents} murid dan ${summary.importedResults} rekod markah (${jenisPeperiksaan} ${tahun}).`
       );
       saveDatabase(db);
+      writeRollingSafetyBackup(db);
 
       const gasSync = await syncDatabaseToGasIfConfigured(db);
       if (gasSync.ok) {
@@ -973,6 +975,7 @@ async function startServer() {
         gasSync,
       });
     } catch (err: any) {
+      console.error('Ralat import CSV:', err?.message || err);
       res.status(400).json({ error: err?.message || 'Gagal memproses fail CSV.' });
     }
   });
@@ -1159,6 +1162,7 @@ async function startServer() {
         `Menyegerak ${summary.totalValidStudents} murid (${summary.importedResults} markah) daripada "${sourceLabel}" untuk ${targetExam} ${targetTahun}.`
       );
       saveDatabase(db);
+      writeRollingSafetyBackup(db);
 
       const gasSync = await syncDatabaseToGasIfConfigured(db);
 
@@ -1192,18 +1196,27 @@ async function startServer() {
     const q = String(req.query.q || '').trim().toLowerCase();
 
     const examKey = getExamKey(tahun, jenisPeperiksaan);
-    const muridIdsWithResults = new Set(
-      db.KEPUTUSAN.filter(
-        (r) => r.tahun === tahun && r.jenisPeperiksaan.toUpperCase() === jenisPeperiksaan
-      ).map((r) => r.muridId)
-    );
+    const examResultsByStudent = new Map<string, typeof db.KEPUTUSAN>();
+    for (const r of db.KEPUTUSAN) {
+      if (r.tahun === tahun && r.jenisPeperiksaan.toUpperCase() === jenisPeperiksaan) {
+        const list = examResultsByStudent.get(r.muridId);
+        if (list) list.push(r);
+        else examResultsByStudent.set(r.muridId, [r]);
+      }
+    }
 
     const examEntries = db.MURID.filter(
-      (m) => muridIdsWithResults.has(m.id) || Boolean(m.examProfiles?.[examKey])
+      (m) => examResultsByStudent.has(m.id) || Boolean(m.examProfiles?.[examKey])
     ).map((stu) => ({
       stu,
-      resolved: resolveStudentForExam(db, stu, tahun, jenisPeperiksaan),
-      hasResults: muridIdsWithResults.has(stu.id),
+      resolved: resolveStudentForExam(
+        db,
+        stu,
+        tahun,
+        jenisPeperiksaan,
+        examResultsByStudent.get(stu.id) || []
+      ),
+      hasResults: examResultsByStudent.has(stu.id),
     }));
 
     const matchingEntries = examEntries.filter(({ stu, resolved }) => {
@@ -1220,7 +1233,13 @@ async function startServer() {
     });
 
     const items = matchingEntries.map(({ stu, resolved }) => {
-      const slip = buildStudentSlip(db, stu, tahun, jenisPeperiksaan);
+      const slip = buildStudentSlip(
+        db,
+        stu,
+        tahun,
+        jenisPeperiksaan,
+        examResultsByStudent.get(stu.id) || []
+      );
       const prof = stu.examProfiles?.[examKey];
       return {
         id: stu.id,
@@ -1339,9 +1358,25 @@ async function startServer() {
       return idx >= 0 ? idx : 99;
     };
 
+    const reportResultsByStudent = new Map<string, typeof db.KEPUTUSAN>();
+    const cleanReportExam = jenisPeperiksaan.toUpperCase();
+    for (const r of db.KEPUTUSAN) {
+      if (r.tahun === tahun && r.jenisPeperiksaan.toUpperCase() === cleanReportExam) {
+        const list = reportResultsByStudent.get(r.muridId);
+        if (list) list.push(r);
+        else reportResultsByStudent.set(r.muridId, [r]);
+      }
+    }
+
     const resolvedEntries = db.MURID.map((m) => ({
       stu: m,
-      resolved: resolveStudentForExam(db, m, tahun, jenisPeperiksaan),
+      resolved: resolveStudentForExam(
+        db,
+        m,
+        tahun,
+        jenisPeperiksaan,
+        reportResultsByStudent.get(m.id) || []
+      ),
     }));
     const resolvedMap = new Map(resolvedEntries.map(({ stu, resolved }) => [stu.id, resolved]));
 
@@ -1367,7 +1402,13 @@ async function startServer() {
       : studentsByTingkatan;
 
     const studentSummaries = filteredEntries.map(({ stu, resolved }) => {
-      const slip = buildStudentSlip(db, stu, tahun, jenisPeperiksaan);
+      const slip = buildStudentSlip(
+        db,
+        stu,
+        tahun,
+        jenisPeperiksaan,
+        reportResultsByStudent.get(stu.id) || []
+      );
       return {
         id: stu.id,
         idMurid: resolved.idMurid,
