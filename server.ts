@@ -83,7 +83,7 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  app.use(express.json({ limit: '25mb' }));
+  app.use(express.json({ limit: '50mb' }));
 
   // Ensure DB initialized on startup & auto-pull from Google Sheets if configured and DB is fresh seed
   loadDatabase();
