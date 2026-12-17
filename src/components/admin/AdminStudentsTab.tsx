@@ -33,6 +33,7 @@ export const AdminStudentsTab: React.FC<AdminStudentsTabProps> = ({
   onViewSlip,
 }) => {
   const [query, setQuery] = useState('');
+  const [filterTingkatan, setFilterTingkatan] = useState('');
   const [filterKelas, setFilterKelas] = useState('');
   const [filterExam, setFilterExam] = useState('');
   const [showModal, setShowModal] = useState(false);
@@ -106,21 +107,42 @@ export const AdminStudentsTab: React.FC<AdminStudentsTabProps> = ({
     };
   };
 
+  const tingkatanOptions = useMemo(() => {
+    const FORM_ORDER = ['Peralihan', 'Tingkatan 1', 'Tingkatan 2', 'Tingkatan 3', 'Tingkatan 4', 'Tingkatan 5'];
+    const tally = new Map<string, number>();
+    for (const s of students) {
+      const view = getExamViewForStudent(s);
+      if (filterExam && !view.matchedExam) continue;
+      if (view.tingkatan) {
+        tally.set(view.tingkatan, (tally.get(view.tingkatan) || 0) + 1);
+      }
+    }
+    return Array.from(tally.entries())
+      .map(([tingkatan, count]) => ({ tingkatan, count }))
+      .sort((a, b) => {
+        const ia = FORM_ORDER.indexOf(a.tingkatan);
+        const ib = FORM_ORDER.indexOf(b.tingkatan);
+        return (ia >= 0 ? ia : 99) - (ib >= 0 ? ib : 99) || a.tingkatan.localeCompare(b.tingkatan);
+      });
+  }, [students, filterExam, studentExams]);
+
   const classes = useMemo(() => {
     const set = new Set<string>();
     for (const s of students) {
       const view = getExamViewForStudent(s);
       if (filterExam && !view.matchedExam) continue;
+      if (filterTingkatan && view.tingkatan !== filterTingkatan) continue;
       if (view.kelas) set.add(view.kelas);
     }
     return Array.from(set).sort();
-  }, [students, filterExam, studentExams]);
+  }, [students, filterExam, filterTingkatan, studentExams]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return students.filter((s) => {
       const view = getExamViewForStudent(s);
       if (filterExam && !view.matchedExam) return false;
+      if (filterTingkatan && view.tingkatan !== filterTingkatan) return false;
       if (filterKelas === '__DUMMY__' && !s.isDummy) return false;
       if (filterKelas === '__REAL__' && s.isDummy) return false;
       if (filterKelas && filterKelas !== '__DUMMY__' && filterKelas !== '__REAL__' && view.kelas !== filterKelas) {
@@ -134,7 +156,7 @@ export const AdminStudentsTab: React.FC<AdminStudentsTabProps> = ({
         s.idMurid.toLowerCase().includes(q)
       );
     });
-  }, [students, query, filterKelas, filterExam, studentExams]);
+  }, [students, query, filterTingkatan, filterKelas, filterExam, studentExams]);
 
   const openAdd = () => {
     setEditingStudent(null);
@@ -343,8 +365,8 @@ export const AdminStudentsTab: React.FC<AdminStudentsTabProps> = ({
         </div>
       )}
 
-      {/* Bar Carian, Penapis Peperiksaan & Penapis Kelas */}
-      <div className="flex flex-col gap-3 sm:flex-row">
+      {/* Bar Carian, Penapis Peperiksaan, Tingkatan & Kelas */}
+      <div className="flex flex-col gap-3 lg:flex-row">
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <input
@@ -359,9 +381,10 @@ export const AdminStudentsTab: React.FC<AdminStudentsTabProps> = ({
           value={filterExam}
           onChange={(e) => {
             setFilterExam(e.target.value);
+            setFilterTingkatan('');
             setFilterKelas('');
           }}
-          className="rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-700 focus:outline-none sm:w-64"
+          className="rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-700 focus:outline-none lg:w-60"
         >
           <option value="">Semua Peperiksaan</option>
           {availableExams.map((ex) => (
@@ -371,9 +394,24 @@ export const AdminStudentsTab: React.FC<AdminStudentsTabProps> = ({
           ))}
         </select>
         <select
+          value={filterTingkatan}
+          onChange={(e) => {
+            setFilterTingkatan(e.target.value);
+            setFilterKelas('');
+          }}
+          className="rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-700 focus:outline-none lg:w-48"
+        >
+          <option value="">Semua Tingkatan</option>
+          {tingkatanOptions.map((opt) => (
+            <option key={opt.tingkatan} value={opt.tingkatan}>
+              {opt.tingkatan} ({opt.count})
+            </option>
+          ))}
+        </select>
+        <select
           value={filterKelas}
           onChange={(e) => setFilterKelas(e.target.value)}
-          className="rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-700 focus:outline-none sm:w-52"
+          className="rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-700 focus:outline-none lg:w-48"
         >
           <option value="">Semua Kelas ({filtered.length})</option>
           <option value="__DUMMY__">Data Ujian Sahaja (Dummy)</option>

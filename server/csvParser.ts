@@ -105,7 +105,9 @@ export const CSV_SUBJECT_HEADER_MAP: Record<string, { kod: string; nama: string 
   'PRINSIP PERAKAUNAN': { kod: 'PA', nama: 'Prinsip Perakaunan' },
   'REKA BENTUK TEKNOLOGI': { kod: 'RBT', nama: 'Reka Bentuk Teknologi' },
   'REKA BENTUK DAN TEKNOLOGI': { kod: 'RBT', nama: 'Reka Bentuk Teknologi' },
+  'REKA BENTUK & TEKNOLOGI': { kod: 'RBT', nama: 'Reka Bentuk Teknologi' },
   'ASAS SAINS KOMPUTER': { kod: 'ASK', nama: 'Asas Sains Komputer' },
+  'SAINS KOMPUTER': { kod: 'SK', nama: 'Sains Komputer' },
   'GEOGRAFI': { kod: 'GEO', nama: 'Geografi' },
   'KESUSASTERAAN MELAYU KOMUNIKATIF': { kod: 'KMK', nama: 'Kesusasteraan Melayu Komunikatif' },
   'BAHASA TAMIL': { kod: 'BT', nama: 'Bahasa Tamil' },
@@ -151,7 +153,7 @@ export function normalizeTingkatanLabel(raw: string): string | null {
   if (upper.includes('PERALIHAN') || /^P(\s|-|$)/.test(upper)) {
     return 'Peralihan';
   }
-  const explicitMatch = upper.match(/^(?:TINGKATAN|TING|FORM|T|F)?\s*([1-5])(?:\b|[^0-9]|$)/);
+  const explicitMatch = upper.match(/^(?:TINGKATAN|TING\.?|FORM|KELAS|T|F)?\s*([1-5])(?:\b|[^0-9]|$)/);
   if (explicitMatch) {
     return `Tingkatan ${explicitMatch[1]}`;
   }

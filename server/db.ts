@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import type {
   ActivityLogRecord,
   AdminStats,
@@ -27,6 +28,7 @@ const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DB_FILE = path.join(DATA_DIR, 'database.json');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
+const PERSISTED_SNAPSHOT_FILE = path.resolve(process.cwd(), 'server', 'persisted-snapshot.json.gz');
 
 function ensureDirs() {
   for (const dir of [DATA_DIR, BACKUP_DIR, UPLOAD_DIR]) {
@@ -37,6 +39,83 @@ function ensureDirs() {
 }
 
 let cachedDb: DatabaseSchema | null = null;
+
+function writePersistedWorkspaceSnapshot(db: DatabaseSchema): void {
+  if (!hasCustomDatabaseData(db)) return;
+  try {
+    const serverDir = path.dirname(PERSISTED_SNAPSHOT_FILE);
+    if (!fs.existsSync(serverDir)) {
+      fs.mkdirSync(serverDir, { recursive: true });
+    }
+    // Strip admin credentials so secrets are never written into workspace files
+    const sanitized: DatabaseSchema = {
+      MURID: db.MURID,
+      KEPUTUSAN: db.KEPUTUSAN,
+      SUBJEK: db.SUBJEK,
+      TETAPAN: db.TETAPAN,
+      PENTADBIR: [],
+      LOG_AKTIVITI: (db.LOG_AKTIVITI || []).slice(0, 250),
+    };
+    const compressed = zlib.gzipSync(Buffer.from(JSON.stringify(sanitized), 'utf-8'), { level: 6 });
+    const tmpSnap = `${PERSISTED_SNAPSHOT_FILE}.tmp`;
+    const fd = fs.openSync(tmpSnap, 'w');
+    try {
+      fs.writeFileSync(fd, compressed);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmpSnap, PERSISTED_SNAPSHOT_FILE);
+  } catch {
+    // Non-fatal if workspace directory is read-only in production
+  }
+}
+
+function readPersistedWorkspaceSnapshot(): DatabaseSchema | null {
+  try {
+    if (!fs.existsSync(PERSISTED_SNAPSHOT_FILE)) return null;
+    const compressed = fs.readFileSync(PERSISTED_SNAPSHOT_FILE);
+    const jsonStr = zlib.gunzipSync(compressed).toString('utf-8');
+    const parsed = JSON.parse(jsonStr) as DatabaseSchema;
+    if (!parsed || !Array.isArray(parsed.MURID) || !Array.isArray(parsed.KEPUTUSAN)) {
+      return null;
+    }
+    if (!Array.isArray(parsed.PENTADBIR)) parsed.PENTADBIR = [];
+    if (!Array.isArray(parsed.LOG_AKTIVITI)) parsed.LOG_AKTIVITI = [];
+    if (!Array.isArray(parsed.TETAPAN?.csvDriveLinks)) {
+      parsed.TETAPAN.csvDriveLinks = [];
+    }
+    if (
+      !Array.isArray(parsed.TETAPAN?.skalaGredMenengahRendah) ||
+      parsed.TETAPAN.skalaGredMenengahRendah.length === 0
+    ) {
+      parsed.TETAPAN.skalaGredMenengahRendah = DEFAULT_LOWER_SECONDARY_GRADE_SCALE;
+    }
+    const envGas = getEnvGasWebAppUrl();
+    if (!parsed.TETAPAN.gasWebAppUrl && envGas) {
+      parsed.TETAPAN.gasWebAppUrl = envGas;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeDbFileOnly(db: DatabaseSchema): void {
+  ensureDirs();
+  db.TETAPAN.lastUpdated = db.TETAPAN.lastUpdated || new Date().toISOString();
+  cachedDb = db;
+  const tmpFile = `${DB_FILE}.tmp`;
+  const jsonContent = JSON.stringify(db, null, 2);
+  const fd = fs.openSync(tmpFile, 'w');
+  try {
+    fs.writeFileSync(fd, jsonContent, 'utf-8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmpFile, DB_FILE);
+}
 
 export function loadDatabase(): DatabaseSchema {
   ensureDirs();
@@ -98,12 +177,22 @@ export function loadDatabase(): DatabaseSchema {
           const envGas = getEnvGasWebAppUrl();
           if (envGas) parsed.TETAPAN.gasWebAppUrl = envGas;
         }
+        if (hasCustomDatabaseData(parsed) && !fs.existsSync(PERSISTED_SNAPSHOT_FILE)) {
+          writePersistedWorkspaceSnapshot(parsed);
+        }
         cachedDb = parsed;
         return cachedDb;
       }
     } catch {
-      // Fallback to seed if corrupted
+      // Fallback to persisted snapshot or seed if corrupted
     }
+  }
+
+  const persisted = readPersistedWorkspaceSnapshot();
+  if (persisted) {
+    writeDbFileOnly(persisted);
+    writeRollingSafetyBackup(persisted);
+    return persisted;
   }
 
   cachedDb = createInitialSeedDatabase();
@@ -116,19 +205,11 @@ export function loadDatabase(): DatabaseSchema {
 }
 
 export function saveDatabase(db: DatabaseSchema): void {
-  ensureDirs();
   db.TETAPAN.lastUpdated = new Date().toISOString();
-  cachedDb = db;
-  const tmpFile = `${DB_FILE}.tmp`;
-  const jsonContent = JSON.stringify(db, null, 2);
-  const fd = fs.openSync(tmpFile, 'w');
-  try {
-    fs.writeFileSync(fd, jsonContent, 'utf-8');
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
+  writeDbFileOnly(db);
+  if (hasCustomDatabaseData(db)) {
+    writePersistedWorkspaceSnapshot(db);
   }
-  fs.renameSync(tmpFile, DB_FILE);
 }
 
 export function restoreDummySeedData(db: DatabaseSchema): {
@@ -464,17 +545,30 @@ export function buildStudentExamMap(db: DatabaseSchema): Record<string, StudentE
 }
 
 export function buildExamDatasetSummaries(db: DatabaseSchema): ExamDatasetSummary[] {
-  const map = new Map<string, { tahun: string; jenisPeperiksaan: string; studentIds: Set<string>; resultCount: number }>();
+  const FORM_ORDER = ['Peralihan', 'Tingkatan 1', 'Tingkatan 2', 'Tingkatan 3', 'Tingkatan 4', 'Tingkatan 5'];
+  const studentMap = new Map(db.MURID.map((m) => [m.id, m]));
+  const map = new Map<
+    string,
+    {
+      tahun: string;
+      jenisPeperiksaan: string;
+      studentForms: Map<string, string>;
+      resultCount: number;
+    }
+  >();
 
   for (const r of db.KEPUTUSAN) {
     const examUpper = r.jenisPeperiksaan.toUpperCase();
     const key = getExamKey(r.tahun, examUpper);
     let entry = map.get(key);
     if (!entry) {
-      entry = { tahun: r.tahun, jenisPeperiksaan: examUpper, studentIds: new Set(), resultCount: 0 };
+      entry = { tahun: r.tahun, jenisPeperiksaan: examUpper, studentForms: new Map(), resultCount: 0 };
       map.set(key, entry);
     }
-    entry.studentIds.add(r.muridId);
+    const stu = studentMap.get(r.muridId);
+    const prof = stu?.examProfiles?.[key];
+    const form = prof?.tingkatan || r.tingkatan || stu?.tingkatan || 'Lain-lain';
+    entry.studentForms.set(r.muridId, form);
     entry.resultCount++;
   }
 
@@ -486,22 +580,38 @@ export function buildExamDatasetSummaries(db: DatabaseSchema): ExamDatasetSummar
         entry = {
           tahun: prof.tahun,
           jenisPeperiksaan: prof.jenisPeperiksaan.toUpperCase(),
-          studentIds: new Set(),
+          studentForms: new Map(),
           resultCount: 0,
         };
         map.set(key, entry);
       }
-      entry.studentIds.add(stu.id);
+      if (!entry.studentForms.has(stu.id)) {
+        entry.studentForms.set(stu.id, prof.tingkatan || stu.tingkatan || 'Lain-lain');
+      }
     }
   }
 
   return Array.from(map.values())
-    .map((e) => ({
-      tahun: e.tahun,
-      jenisPeperiksaan: e.jenisPeperiksaan,
-      studentCount: e.studentIds.size,
-      resultCount: e.resultCount,
-    }))
+    .map((e) => {
+      const formTally = new Map<string, number>();
+      for (const f of e.studentForms.values()) {
+        formTally.set(f, (formTally.get(f) || 0) + 1);
+      }
+      const formCounts = Array.from(formTally.entries())
+        .map(([tingkatan, count]) => ({ tingkatan, count }))
+        .sort((a, b) => {
+          const ia = FORM_ORDER.indexOf(a.tingkatan);
+          const ib = FORM_ORDER.indexOf(b.tingkatan);
+          return (ia >= 0 ? ia : 99) - (ib >= 0 ? ib : 99) || a.tingkatan.localeCompare(b.tingkatan);
+        });
+      return {
+        tahun: e.tahun,
+        jenisPeperiksaan: e.jenisPeperiksaan,
+        studentCount: e.studentForms.size,
+        resultCount: e.resultCount,
+        formCounts,
+      };
+    })
     .sort((a, b) => b.tahun.localeCompare(a.tahun) || a.jenisPeperiksaan.localeCompare(b.jenisPeperiksaan));
 }
 
@@ -916,6 +1026,7 @@ export function restoreDatabaseFromPayload(
     `Memulihkan ${normalizedStudents.length} murid dan ${normalizedResults.length} rekod markah daripada ${sourceLabel}.`
   );
   saveDatabase(nextDb);
+  writeRollingSafetyBackup(nextDb);
 
   const examDatasetCount = buildExamDatasetSummaries(nextDb).length;
   return {

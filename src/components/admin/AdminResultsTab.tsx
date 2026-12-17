@@ -170,6 +170,7 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
   const [slipClassSummaries, setSlipClassSummaries] = useState<
     Array<{ kelas: string; tingkatan: string; count: number }>
   >([]);
+  const [slipFilterTingkatan, setSlipFilterTingkatan] = useState('');
   const [slipFilterKelas, setSlipFilterKelas] = useState('');
   const [slipSearchQuery, setSlipSearchQuery] = useState('');
   const [loadingSlips, setLoadingSlips] = useState(false);
@@ -181,6 +182,7 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
   }, [settings.csvDriveLinks]);
 
   useEffect(() => {
+    setSlipFilterTingkatan('');
     setSlipFilterKelas('');
   }, [tahun, exam]);
 
@@ -827,6 +829,18 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
                     <div className="font-mono-tabular mt-0.5 text-[11px] text-slate-600">
                       {ds.studentCount} murid · {ds.resultCount} rekod markah
                     </div>
+                    {ds.formCounts && ds.formCounts.length > 0 && (
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {ds.formCounts.map((fc) => (
+                          <span
+                            key={fc.tingkatan}
+                            className="font-mono-tabular rounded bg-white/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 ring-1 ring-slate-200"
+                          >
+                            {fc.tingkatan.replace('Tingkatan ', 'T')}: {fc.count}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </button>
                 );
               })}
@@ -1012,12 +1026,32 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
                 />
               </div>
               <select
+                value={slipFilterTingkatan}
+                onChange={(e) => {
+                  setSlipFilterTingkatan(e.target.value);
+                  setSlipFilterKelas('');
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm sm:w-44"
+              >
+                <option value="">Semua Tingkatan</option>
+                {Array.from(new Set(slipClassSummaries.map((c) => c.tingkatan).filter(Boolean)))
+                  .sort()
+                  .map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+              </select>
+              <select
                 value={slipFilterKelas}
                 onChange={(e) => setSlipFilterKelas(e.target.value)}
                 className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm sm:w-48"
               >
                 <option value="">Semua Kelas</option>
-                {slipClasses.map((c) => (
+                {(slipFilterTingkatan
+                  ? slipClassSummaries.filter((c) => c.tingkatan === slipFilterTingkatan).map((c) => c.kelas)
+                  : slipClasses
+                ).map((c) => (
                   <option key={c} value={c}>
                     {c}
                   </option>
@@ -1032,23 +1066,26 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
                   Muat Turun Slip PDF Secara Pukal Mengikut Kelas ({exam} {tahun})
                 </p>
                 <div className="mt-2.5 flex flex-wrap gap-2">
-                  {(slipFilterKelas
-                    ? slipClassSummaries.filter((c) => c.kelas === slipFilterKelas)
-                    : slipClassSummaries
-                  ).map((c) => (
-                    <button
-                      key={c.kelas}
-                      type="button"
-                      disabled={downloadingBulkClass !== null}
-                      onClick={() => handleBulkClassDownloadPdf(c.kelas)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#0F2957] transition-colors hover:border-blue-400 hover:bg-blue-50 disabled:opacity-60 whitespace-nowrap shrink-0"
-                    >
-                      <Download className="h-3.5 w-3.5 text-blue-700" />
-                      {downloadingBulkClass === c.kelas
-                        ? `Menjana ${c.kelas}...`
-                        : `${c.kelas} (${c.count} murid)`}
-                    </button>
-                  ))}
+                  {slipClassSummaries
+                    .filter((c) => {
+                      if (slipFilterKelas && c.kelas !== slipFilterKelas) return false;
+                      if (slipFilterTingkatan && c.tingkatan !== slipFilterTingkatan) return false;
+                      return true;
+                    })
+                    .map((c) => (
+                      <button
+                        key={c.kelas}
+                        type="button"
+                        disabled={downloadingBulkClass !== null}
+                        onClick={() => handleBulkClassDownloadPdf(c.kelas)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#0F2957] transition-colors hover:border-blue-400 hover:bg-blue-50 disabled:opacity-60 whitespace-nowrap shrink-0"
+                      >
+                        <Download className="h-3.5 w-3.5 text-blue-700" />
+                        {downloadingBulkClass === c.kelas
+                          ? `Menjana ${c.kelas}...`
+                          : `${c.kelas} (${c.count} murid)`}
+                      </button>
+                    ))}
                 </div>
               </div>
             )}
@@ -1073,14 +1110,14 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
                         Memuatkan senarai slip murid...
                       </td>
                     </tr>
-                  ) : slipRows.length === 0 ? (
+                  ) : (slipFilterTingkatan ? slipRows.filter((r) => r.tingkatan === slipFilterTingkatan) : slipRows).length === 0 ? (
                     <tr>
                       <td colSpan={7} className="px-4 py-8 text-center text-sm text-slate-500">
                         Tiada rekod keputusan ditemui untuk {exam} ({tahun}). Pautkan fail CSV Google Drive atau klik Muat CSV Sekolah di atas.
                       </td>
                     </tr>
                   ) : (
-                    slipRows.map((row) => (
+                    (slipFilterTingkatan ? slipRows.filter((r) => r.tingkatan === slipFilterTingkatan) : slipRows).map((row) => (
                       <tr key={row.id} className="hover:bg-slate-50/70">
                         <td className="px-4 py-2.5">
                           <div className="font-semibold text-slate-900">{row.nama}</div>

@@ -53,6 +53,7 @@ export interface ExamDatasetSummary {
   jenisPeperiksaan: string;
   studentCount: number;
   resultCount: number;
+  formCounts?: Array<{ tingkatan: string; count: number }>;
 }
 
 export interface StudentRecord {
