@@ -29,6 +29,7 @@ const DB_FILE = path.join(DATA_DIR, 'database.json');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 const PERSISTED_SNAPSHOT_FILE = path.resolve(process.cwd(), 'server', 'persisted-snapshot.json.gz');
+const PERSISTED_SNAPSHOT_TEXT_FILE = path.resolve(process.cwd(), 'server', 'persisted-snapshot.b64');
 
 function ensureDirs() {
   for (const dir of [DATA_DIR, BACKUP_DIR, UPLOAD_DIR]) {
@@ -40,8 +41,47 @@ function ensureDirs() {
 
 let cachedDb: DatabaseSchema | null = null;
 
-function writePersistedWorkspaceSnapshot(db: DatabaseSchema): void {
-  if (!hasCustomDatabaseData(db)) return;
+function normalizeLoadedSnapshot(parsed: DatabaseSchema): DatabaseSchema | null {
+  if (!parsed || !Array.isArray(parsed.MURID) || !Array.isArray(parsed.KEPUTUSAN)) {
+    return null;
+  }
+  if (!Array.isArray(parsed.PENTADBIR)) parsed.PENTADBIR = [];
+  if (!Array.isArray(parsed.LOG_AKTIVITI)) parsed.LOG_AKTIVITI = [];
+  if (!parsed.TETAPAN || typeof parsed.TETAPAN !== 'object') return null;
+  if (!Array.isArray(parsed.TETAPAN.csvDriveLinks)) {
+    parsed.TETAPAN.csvDriveLinks = [];
+  }
+  if (
+    !Array.isArray(parsed.TETAPAN.skalaGredMenengahRendah) ||
+    parsed.TETAPAN.skalaGredMenengahRendah.length === 0
+  ) {
+    parsed.TETAPAN.skalaGredMenengahRendah = DEFAULT_LOWER_SECONDARY_GRADE_SCALE;
+  }
+  const envGas = getEnvGasWebAppUrl();
+  if (!parsed.TETAPAN.gasWebAppUrl && envGas) {
+    parsed.TETAPAN.gasWebAppUrl = envGas;
+  }
+  return parsed;
+}
+
+function writeFileAtomically(targetPath: string, data: string | Buffer): void {
+  const tmpPath = `${targetPath}.tmp`;
+  const fd = fs.openSync(tmpPath, 'w');
+  try {
+    if (typeof data === 'string') {
+      fs.writeFileSync(fd, data, 'utf-8');
+    } else {
+      fs.writeFileSync(fd, data);
+    }
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmpPath, targetPath);
+}
+
+function writePersistedWorkspaceSnapshot(db: DatabaseSchema, force = false): void {
+  if (!force && isFreshSeedDatabase(db)) return;
   try {
     const serverDir = path.dirname(PERSISTED_SNAPSHOT_FILE);
     if (!fs.existsSync(serverDir)) {
@@ -57,48 +97,61 @@ function writePersistedWorkspaceSnapshot(db: DatabaseSchema): void {
       LOG_AKTIVITI: (db.LOG_AKTIVITI || []).slice(0, 250),
     };
     const compressed = zlib.gzipSync(Buffer.from(JSON.stringify(sanitized), 'utf-8'), { level: 6 });
-    const tmpSnap = `${PERSISTED_SNAPSHOT_FILE}.tmp`;
-    const fd = fs.openSync(tmpSnap, 'w');
-    try {
-      fs.writeFileSync(fd, compressed);
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
+    writeFileAtomically(PERSISTED_SNAPSHOT_FILE, compressed);
+
+    const b64Raw = compressed.toString('base64');
+    const wrappedLines: string[] = [];
+    for (let i = 0; i < b64Raw.length; i += 100) {
+      wrappedLines.push(b64Raw.slice(i, i + 100));
     }
-    fs.renameSync(tmpSnap, PERSISTED_SNAPSHOT_FILE);
+    writeFileAtomically(PERSISTED_SNAPSHOT_TEXT_FILE, wrappedLines.join('\n') + '\n');
   } catch {
     // Non-fatal if workspace directory is read-only in production
   }
 }
 
-function readPersistedWorkspaceSnapshot(): DatabaseSchema | null {
+function parseSnapshotBuffer(compressed: Buffer): DatabaseSchema | null {
   try {
-    if (!fs.existsSync(PERSISTED_SNAPSHOT_FILE)) return null;
-    const compressed = fs.readFileSync(PERSISTED_SNAPSHOT_FILE);
     const jsonStr = zlib.gunzipSync(compressed).toString('utf-8');
     const parsed = JSON.parse(jsonStr) as DatabaseSchema;
-    if (!parsed || !Array.isArray(parsed.MURID) || !Array.isArray(parsed.KEPUTUSAN)) {
-      return null;
-    }
-    if (!Array.isArray(parsed.PENTADBIR)) parsed.PENTADBIR = [];
-    if (!Array.isArray(parsed.LOG_AKTIVITI)) parsed.LOG_AKTIVITI = [];
-    if (!Array.isArray(parsed.TETAPAN?.csvDriveLinks)) {
-      parsed.TETAPAN.csvDriveLinks = [];
-    }
-    if (
-      !Array.isArray(parsed.TETAPAN?.skalaGredMenengahRendah) ||
-      parsed.TETAPAN.skalaGredMenengahRendah.length === 0
-    ) {
-      parsed.TETAPAN.skalaGredMenengahRendah = DEFAULT_LOWER_SECONDARY_GRADE_SCALE;
-    }
-    const envGas = getEnvGasWebAppUrl();
-    if (!parsed.TETAPAN.gasWebAppUrl && envGas) {
-      parsed.TETAPAN.gasWebAppUrl = envGas;
-    }
-    return parsed;
+    return normalizeLoadedSnapshot(parsed);
   } catch {
     return null;
   }
+}
+
+function readPersistedWorkspaceSnapshot(): DatabaseSchema | null {
+  let gzCandidate: DatabaseSchema | null = null;
+  let b64Candidate: DatabaseSchema | null = null;
+
+  try {
+    if (fs.existsSync(PERSISTED_SNAPSHOT_FILE)) {
+      gzCandidate = parseSnapshotBuffer(fs.readFileSync(PERSISTED_SNAPSHOT_FILE));
+    }
+  } catch {
+    gzCandidate = null;
+  }
+
+  try {
+    if (fs.existsSync(PERSISTED_SNAPSHOT_TEXT_FILE)) {
+      const text = fs.readFileSync(PERSISTED_SNAPSHOT_TEXT_FILE, 'utf-8').replace(/\s+/g, '');
+      if (text.length > 0) {
+        b64Candidate = parseSnapshotBuffer(Buffer.from(text, 'base64'));
+      }
+    }
+  } catch {
+    b64Candidate = null;
+  }
+
+  if (gzCandidate && b64Candidate) {
+    const gzTime = Date.parse(gzCandidate.TETAPAN?.lastUpdated || '');
+    const b64Time = Date.parse(b64Candidate.TETAPAN?.lastUpdated || '');
+    if (Number.isFinite(b64Time) && (!Number.isFinite(gzTime) || b64Time > gzTime)) {
+      return b64Candidate;
+    }
+    return gzCandidate;
+  }
+  return gzCandidate || b64Candidate;
 }
 
 function writeDbFileOnly(db: DatabaseSchema): void {
@@ -177,7 +230,17 @@ export function loadDatabase(): DatabaseSchema {
           const envGas = getEnvGasWebAppUrl();
           if (envGas) parsed.TETAPAN.gasWebAppUrl = envGas;
         }
-        if (hasCustomDatabaseData(parsed) && !fs.existsSync(PERSISTED_SNAPSHOT_FILE)) {
+        if (isFreshSeedDatabase(parsed)) {
+          const persisted = readPersistedWorkspaceSnapshot();
+          if (persisted && !isFreshSeedDatabase(persisted)) {
+            writeDbFileOnly(persisted);
+            writeRollingSafetyBackup(persisted);
+            return persisted;
+          }
+        } else if (
+          !fs.existsSync(PERSISTED_SNAPSHOT_FILE) ||
+          !fs.existsSync(PERSISTED_SNAPSHOT_TEXT_FILE)
+        ) {
           writePersistedWorkspaceSnapshot(parsed);
         }
         cachedDb = parsed;
@@ -192,6 +255,9 @@ export function loadDatabase(): DatabaseSchema {
   if (persisted) {
     writeDbFileOnly(persisted);
     writeRollingSafetyBackup(persisted);
+    if (!fs.existsSync(PERSISTED_SNAPSHOT_FILE) || !fs.existsSync(PERSISTED_SNAPSHOT_TEXT_FILE)) {
+      writePersistedWorkspaceSnapshot(persisted, true);
+    }
     return persisted;
   }
 
@@ -200,15 +266,16 @@ export function loadDatabase(): DatabaseSchema {
   if (envGas) {
     cachedDb.TETAPAN.gasWebAppUrl = envGas;
   }
-  saveDatabase(cachedDb);
+  writeDbFileOnly(cachedDb);
   return cachedDb;
 }
 
 export function saveDatabase(db: DatabaseSchema): void {
   db.TETAPAN.lastUpdated = new Date().toISOString();
   writeDbFileOnly(db);
-  if (hasCustomDatabaseData(db)) {
+  if (!isFreshSeedDatabase(db)) {
     writePersistedWorkspaceSnapshot(db);
+    writeRollingSafetyBackup(db);
   }
 }
 
@@ -329,7 +396,7 @@ export function createBackupFile(adminNama: string): { filename: string; created
 }
 
 export function writeRollingSafetyBackup(db: DatabaseSchema): void {
-  if (!hasCustomDatabaseData(db)) return;
+  if (isFreshSeedDatabase(db)) return;
   try {
     ensureDirs();
     const targetPath = path.join(BACKUP_DIR, 'SANDARAN_AUTO_TERKINI.json');
@@ -888,6 +955,31 @@ export function hasCustomDatabaseData(db: DatabaseSchema): boolean {
   const hasCsvLinks = (db.TETAPAN.csvDriveLinks || []).length > 0;
   const hasCustomResults = db.KEPUTUSAN.some((r) => !/^res-\d+$/.test(r.id));
   return hasRealStudent || hasExtraStudents || hasExamProfiles || hasCsvLinks || hasCustomResults;
+}
+
+const DATA_MUTATION_LOG_ACTIONS = new Set([
+  'TAMBAH MURID',
+  'KEMAS KINI MURID',
+  'PADAM MURID',
+  'PADAM MURID PUKAL',
+  'PULIH DATA UJIAN',
+  'KEMAS KINI KEPUTUSAN',
+  'KEMAS KINI BERKUMPULAN',
+  'PADAM KEPUTUSAN',
+  'IMPORT DATA CSV',
+  'SEGERAK CSV DRIVE',
+  'PAUTAN CSV DRIVE',
+  'PADAM PAUTAN CSV',
+  'KEMAS KINI TETAPAN',
+  'MUAT NAIK LOGO',
+  'PULIH PANGKALAN DATA',
+]);
+
+export function isFreshSeedDatabase(db: DatabaseSchema): boolean {
+  if (hasCustomDatabaseData(db)) return false;
+  if (db.MURID.length !== 12) return false;
+  const logs = db.LOG_AKTIVITI || [];
+  return !logs.some((l) => DATA_MUTATION_LOG_ACTIONS.has(l.tindakan));
 }
 
 export function restoreDatabaseFromPayload(

@@ -25,6 +25,7 @@ import {
   getExamKey,
   hasCustomDatabaseData,
   hashPassword,
+  isFreshSeedDatabase,
   listBackupFiles,
   loadDatabase,
   normalizeIc,
@@ -385,6 +386,7 @@ async function startServer() {
       backups: listBackupFiles(),
       persistenceStatus: {
         hasCustomData: hasCustomDatabaseData(db),
+        isFreshSeedReset: isFreshSeedDatabase(db),
         hasGasConnected: Boolean(getEffectiveGasWebAppUrl(db)),
         gasConfiguredFromEnv: Boolean(getEnvGasWebAppUrl()),
       },
@@ -1922,7 +1924,9 @@ async function startServer() {
     const db = loadDatabase();
     res.json({
       exportedAt: new Date().toISOString(),
+      lastUpdated: db.TETAPAN.lastUpdated,
       hasCustomData: hasCustomDatabaseData(db),
+      isFreshSeedReset: isFreshSeedDatabase(db),
       payload: {
         MURID: db.MURID,
         KEPUTUSAN: db.KEPUTUSAN,

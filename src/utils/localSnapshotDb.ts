@@ -6,6 +6,8 @@ const SNAPSHOT_KEY = 'latest';
 export interface BrowserSnapshotRecord {
   id: 'latest';
   savedAt: string;
+  serverLastUpdated?: string;
+  hasCustomData?: boolean;
   studentCount: number;
   resultCount: number;
   examDatasetCount: number;

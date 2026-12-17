@@ -516,6 +516,7 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
       }
       setCsvLinks(data.links || []);
       setFeedback({ type: 'ok', text: 'Pautan CSV Google Drive telah dipadam.' });
+      await onRefresh();
     } catch (err: any) {
       setFeedback({
         type: 'err',

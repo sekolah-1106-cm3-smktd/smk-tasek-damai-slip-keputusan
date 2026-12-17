@@ -57,6 +57,7 @@ interface DashboardPayload {
   backups: Array<{ filename: string; createdAt: string; sizeBytes: number }>;
   persistenceStatus?: {
     hasCustomData: boolean;
+    isFreshSeedReset?: boolean;
     hasGasConnected: boolean;
     gasConfiguredFromEnv: boolean;
   };
@@ -89,6 +90,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onConfigUpdated }) => {
   const slipStudentIdRef = useRef(slipStudentId);
   slipStudentIdRef.current = slipStudentId;
   const lastSnapshotTimestampRef = useRef<string | null>(null);
+  const autoRestoreAttemptedRef = useRef<string | null>(null);
 
   const syncBrowserSnapshotFromServer = useCallback(async (authToken: string, updatedMarker?: string) => {
     try {
@@ -97,13 +99,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onConfigUpdated }) => {
       });
       if (!res.ok) return;
       const exportData = await res.json();
-      if (exportData?.hasCustomData && exportData?.payload) {
+      if (!exportData?.isFreshSeedReset && exportData?.payload) {
         const muridArr = Array.isArray(exportData.payload.MURID) ? exportData.payload.MURID : [];
         const keputArr = Array.isArray(exportData.payload.KEPUTUSAN)
           ? exportData.payload.KEPUTUSAN
           : [];
+        const serverLastUpdated =
+          exportData.lastUpdated || exportData.payload?.TETAPAN?.lastUpdated || updatedMarker || '';
         const snapshotData: Omit<BrowserSnapshotRecord, 'id'> = {
           savedAt: exportData.exportedAt || new Date().toISOString(),
+          serverLastUpdated: serverLastUpdated || undefined,
+          hasCustomData: Boolean(exportData.hasCustomData),
           studentCount: muridArr.length,
           resultCount: keputArr.length,
           examDatasetCount: 0,
@@ -138,18 +144,81 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onConfigUpdated }) => {
         return;
       }
       const data = (await res.json()) as DashboardPayload;
+      const currentMarker = data.stats?.tarikhKemasKiniTerakhir || '';
+      const isFreshReset =
+        data.persistenceStatus?.isFreshSeedReset ?? !data.persistenceStatus?.hasCustomData;
+      const saved = await loadAdminSnapshot();
+
+      const serverMs = Date.parse(currentMarker);
+      const browserServerMs = saved?.serverLastUpdated ? Date.parse(saved.serverLastUpdated) : NaN;
+      const browserIsNewerThanServer =
+        Boolean(saved?.payload) &&
+        Number.isFinite(serverMs) &&
+        Number.isFinite(browserServerMs) &&
+        browserServerMs > serverMs + 2000;
+
+      const shouldAutoRestore =
+        Boolean(saved?.payload) &&
+        ((isFreshReset && saved?.hasCustomData !== false && (saved?.studentCount ?? 0) > 0) ||
+          browserIsNewerThanServer);
+
+      const attemptKey = shouldAutoRestore
+        ? `${currentMarker}|${saved?.serverLastUpdated || saved?.savedAt}`
+        : null;
+
+      if (shouldAutoRestore && attemptKey && autoRestoreAttemptedRef.current !== attemptKey) {
+        autoRestoreAttemptedRef.current = attemptKey;
+        setRestoringSnapshot(true);
+        try {
+          const restoreRes = await fetch('/api/admin/backups/restore', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              payload: saved!.payload,
+              sourceLabel: 'Auto-Pulih Simpanan Pelayar',
+            }),
+          });
+          if (restoreRes.ok) {
+            const restored = await restoreRes.json();
+            setRecoveryNotice({
+              type: 'ok',
+              text: `Data tersimpan (${restored.studentCount} murid dan ${restored.resultCount} rekod markah) dipulihkan secara automatik selepas pelayan dimulakan semula.`,
+            });
+            const refreshedRes = await fetch('/api/admin/dashboard', {
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            if (refreshedRes.ok) {
+              const refreshedData = (await refreshedRes.json()) as DashboardPayload;
+              setDashboard(refreshedData);
+              if (!slipStudentIdRef.current && refreshedData.students.length > 0) {
+                setSlipStudentId(refreshedData.students[0].id);
+              }
+              const refreshedMarker = refreshedData.stats?.tarikhKemasKiniTerakhir || '';
+              await syncBrowserSnapshotFromServer(token, refreshedMarker);
+              onConfigUpdated();
+              return;
+            }
+          }
+        } catch {
+          // Fallback to manual banner if auto-restore fails
+        } finally {
+          setRestoringSnapshot(false);
+        }
+      }
+
       setDashboard(data);
       if (!slipStudentIdRef.current && data.students.length > 0) {
         setSlipStudentId(data.students[0].id);
       }
-      if (data.persistenceStatus?.hasCustomData) {
-        const currentMarker = data.stats?.tarikhKemasKiniTerakhir || '';
+      if (!isFreshReset) {
         if (lastSnapshotTimestampRef.current !== currentMarker) {
-          void syncBrowserSnapshotFromServer(token, currentMarker);
+          await syncBrowserSnapshotFromServer(token, currentMarker);
         }
       } else {
         lastSnapshotTimestampRef.current = null;
-        const saved = await loadAdminSnapshot();
         setBrowserSnapshot(saved);
       }
       onConfigUpdated();
@@ -182,6 +251,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onConfigUpdated }) => {
         });
         return;
       }
+      lastSnapshotTimestampRef.current = null;
       setRecoveryNotice({
         type: 'ok',
         text: `Pemulihan berjaya: ${data.studentCount} murid dan ${data.resultCount} rekod keputusan telah dipulihkan ke pelayan.`,
@@ -456,7 +526,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onConfigUpdated }) => {
       )}
 
       {/* Notis Pemulihan Automatik jika pelayan dimulakan semula dan sandaran pelayar ditemui */}
-      {!dashboard.persistenceStatus?.hasCustomData && browserSnapshot && (
+      {!dashboard.persistenceStatus?.hasCustomData &&
+        browserSnapshot &&
+        browserSnapshot.hasCustomData !== false &&
+        browserSnapshot.studentCount > 0 && (
         <div className="no-print mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
           <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-center">
             <div className="flex items-start gap-3">
