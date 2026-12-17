@@ -69,15 +69,29 @@ const DEFAULT_LOWER_SCALE: GradeRule[] = [
   { gred: 'F', minMarkah: 0, maxMarkah: 19, lulus: false, nilaiGred: 6, keterangan: 'Belum Mencapai Tahap Minimum / Gagal' },
 ];
 
-function isLowerSecondaryFormClient(tingkatan?: string): boolean {
+function isLowerSecondaryFormClient(tingkatan?: string, kelas?: string): boolean {
   const t = String(tingkatan || '').trim().toUpperCase();
-  return (
+  const k = String(kelas || '').trim().toUpperCase();
+  if (
     t === 'PERALIHAN' ||
+    t.includes('PERALIHAN') ||
     t === 'TINGKATAN 1' ||
     t === 'TINGKATAN 2' ||
     t === 'TINGKATAN 3' ||
-    /^(P|1|2|3)(\s|$)/.test(t)
-  );
+    /^(P|PA|PER|1|2|3)(\s|-|\d|$)/.test(t)
+  ) {
+    return true;
+  }
+  if (
+    k &&
+    (k.includes('PERALIHAN') ||
+      /^PER(?:\s|-|\d|$)/.test(k) ||
+      /^P\.?\s*A\.?(?:\s|-|\d|$)/.test(k) ||
+      /^P(?:\s|-|\d|$)/.test(k))
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
@@ -232,13 +246,14 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
     [students, selectedStudentId]
   );
   const selectedStudentForm = selectedStudent ? getStudentFormForExam(selectedStudent) : undefined;
+  const selectedStudentClass = selectedStudent ? getStudentClassForExam(selectedStudent) : undefined;
 
-  const calcAutoGrade = (val: string, tingkatan?: string) => {
+  const calcAutoGrade = (val: string, tingkatan?: string, kelas?: string) => {
     const clean = val.trim().toUpperCase();
     if (clean === 'TH') return 'TH';
     const num = Number(clean);
     if (clean === '' || Number.isNaN(num)) return '';
-    const isLower = isLowerSecondaryFormClient(tingkatan);
+    const isLower = isLowerSecondaryFormClient(tingkatan, kelas);
     const activeScale = isLower
       ? settings.skalaGredMenengahRendah && settings.skalaGredMenengahRendah.length > 0
         ? settings.skalaGredMenengahRendah
@@ -322,13 +337,15 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
 
   const handleAddSubjectRow = () => {
     if (entries.some((e) => e.subjekKod === addSubjectCode)) return;
-    const defaultFailGrade = isLowerSecondaryFormClient(selectedStudentForm) ? 'F' : 'G';
+    const defaultFailGrade = isLowerSecondaryFormClient(selectedStudentForm, selectedStudentClass)
+      ? 'F'
+      : 'G';
     setEntries([
       ...entries,
       {
         subjekKod: addSubjectCode,
         markah: '0',
-        gred: calcAutoGrade('0', selectedStudentForm) || defaultFailGrade,
+        gred: calcAutoGrade('0', selectedStudentForm, selectedStudentClass) || defaultFailGrade,
       },
     ]);
   };
@@ -1253,7 +1270,7 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
                 <span className="text-xs font-medium text-slate-600">
                   Skala Gred Aktif:{' '}
                   <strong className="text-[#0F2957]">
-                    {isLowerSecondaryFormClient(selectedStudentForm)
+                    {isLowerSecondaryFormClient(selectedStudentForm, selectedStudentClass)
                       ? 'Menengah Rendah (A, B, C, D, E, F)'
                       : 'Menengah Atas SPM (A+ hingga G)'}
                   </strong>
@@ -1333,7 +1350,7 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
                             next[idx] = {
                               ...next[idx],
                               markah: val,
-                              gred: calcAutoGrade(val, selectedStudentForm) || next[idx].gred,
+                              gred: calcAutoGrade(val, selectedStudentForm, selectedStudentClass) || next[idx].gred,
                             };
                             setEntries(next);
                           }}
@@ -1507,6 +1524,7 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
                   .map((stu) => {
                     const mVal = bulkMarks[stu.id] || '';
                     const stuForm = getStudentFormForExam(stu);
+                    const stuClass = getStudentClassForExam(stu);
                     return (
                       <tr key={stu.id}>
                         <td className="px-4 py-2.5 font-medium text-slate-900">{stu.nama}</td>
@@ -1522,7 +1540,7 @@ export const AdminResultsTab: React.FC<AdminResultsTabProps> = ({
                           />
                         </td>
                         <td className="font-mono-tabular px-4 py-2.5 font-bold text-[#0F2957]">
-                          {calcAutoGrade(mVal, stuForm) || '—'}
+                          {calcAutoGrade(mVal, stuForm, stuClass) || '—'}
                         </td>
                       </tr>
                     );

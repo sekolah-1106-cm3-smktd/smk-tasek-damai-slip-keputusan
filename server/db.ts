@@ -22,6 +22,7 @@ import {
   DEFAULT_LOWER_SECONDARY_GRADE_SCALE,
   getGradeScaleForStudent,
   isLowerSecondaryForm,
+  isPeralihanClass,
 } from './seed';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -62,6 +63,71 @@ function normalizeLoadedSnapshot(parsed: DatabaseSchema): DatabaseSchema | null 
     parsed.TETAPAN.gasWebAppUrl = envGas;
   }
   return parsed;
+}
+
+const SPM_ONLY_GRADES = new Set(['A+', 'A-', 'B+', 'C+', 'G']);
+
+export function fixMisclassifiedPeralihanRecords(db: DatabaseSchema): boolean {
+  let changed = false;
+  const lowerScale = getGradeScaleForStudent('Peralihan', db.TETAPAN);
+  const peralihanStudentIds = new Set<string>();
+
+  for (const stu of db.MURID) {
+    const profileValues = stu.examProfiles ? Object.values(stu.examProfiles) : [];
+    const stuIsPeralihan =
+      isPeralihanClass(stu.kelas) || profileValues.some((p) => isPeralihanClass(p.kelas));
+    if (stuIsPeralihan) {
+      peralihanStudentIds.add(stu.id);
+      if (stu.tingkatan !== 'Peralihan') {
+        stu.tingkatan = 'Peralihan';
+        changed = true;
+      }
+      if (!stu.pakej || stu.pakej === 'Aliran Umum') {
+        stu.pakej = 'Kelas Peralihan (Amalan Bahasa Melayu)';
+        changed = true;
+      }
+    }
+    if (stu.examProfiles) {
+      for (const prof of Object.values(stu.examProfiles)) {
+        if (isPeralihanClass(prof.kelas) || (stuIsPeralihan && !prof.kelas)) {
+          if (prof.tingkatan !== 'Peralihan') {
+            prof.tingkatan = 'Peralihan';
+            changed = true;
+          }
+          if (!prof.pakej || prof.pakej === 'Aliran Umum') {
+            prof.pakej = 'Kelas Peralihan (Amalan Bahasa Melayu)';
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+
+  for (const res of db.KEPUTUSAN) {
+    const isPerRes =
+      isPeralihanClass(res.kelas) ||
+      res.tingkatan === 'Peralihan' ||
+      (!res.kelas && peralihanStudentIds.has(res.muridId));
+    if (!isPerRes) continue;
+    if (res.tingkatan !== 'Peralihan') {
+      res.tingkatan = 'Peralihan';
+      changed = true;
+    }
+    if (res.pakej === 'Aliran Umum') {
+      res.pakej = 'Kelas Peralihan (Amalan Bahasa Melayu)';
+      changed = true;
+    }
+    const gredUpper = String(res.gred || '').trim().toUpperCase();
+    if (typeof res.markah === 'number' && (!gredUpper || SPM_ONLY_GRADES.has(gredUpper))) {
+      const fixedGred = computeGradeFromScale(res.markah, lowerScale);
+      if (fixedGred !== gredUpper) {
+        res.gred = fixedGred;
+        changed = true;
+      }
+    }
+  }
+
+  return changed;
 }
 
 function writeFileAtomically(targetPath: string, data: string | Buffer): void {
@@ -230,17 +296,24 @@ export function loadDatabase(): DatabaseSchema {
           const envGas = getEnvGasWebAppUrl();
           if (envGas) parsed.TETAPAN.gasWebAppUrl = envGas;
         }
+        const peralihanFixed = fixMisclassifiedPeralihanRecords(parsed);
         if (isFreshSeedDatabase(parsed)) {
           const persisted = readPersistedWorkspaceSnapshot();
           if (persisted && !isFreshSeedDatabase(persisted)) {
+            fixMisclassifiedPeralihanRecords(persisted);
             writeDbFileOnly(persisted);
             writeRollingSafetyBackup(persisted);
             return persisted;
           }
         } else if (
+          peralihanFixed ||
           !fs.existsSync(PERSISTED_SNAPSHOT_FILE) ||
           !fs.existsSync(PERSISTED_SNAPSHOT_TEXT_FILE)
         ) {
+          if (peralihanFixed) {
+            writeDbFileOnly(parsed);
+            writeRollingSafetyBackup(parsed);
+          }
           writePersistedWorkspaceSnapshot(parsed);
         }
         cachedDb = parsed;
@@ -253,9 +326,14 @@ export function loadDatabase(): DatabaseSchema {
 
   const persisted = readPersistedWorkspaceSnapshot();
   if (persisted) {
+    const peralihanFixed = fixMisclassifiedPeralihanRecords(persisted);
     writeDbFileOnly(persisted);
     writeRollingSafetyBackup(persisted);
-    if (!fs.existsSync(PERSISTED_SNAPSHOT_FILE) || !fs.existsSync(PERSISTED_SNAPSHOT_TEXT_FILE)) {
+    if (
+      peralihanFixed ||
+      !fs.existsSync(PERSISTED_SNAPSHOT_FILE) ||
+      !fs.existsSync(PERSISTED_SNAPSHOT_TEXT_FILE)
+    ) {
       writePersistedWorkspaceSnapshot(persisted, true);
     }
     return persisted;
@@ -535,11 +613,15 @@ export function resolveStudentForExam(
     (r) => r.kelasTahunDepan && r.kelasTahunDepan.trim() !== ''
   )?.kelasTahunDepan;
 
+  const resolvedKelas = examProfile?.kelas || firstKelas || student.kelas;
+  const rawTingkatan = examProfile?.tingkatan || firstTingkatan || student.tingkatan;
+  const resolvedTingkatan = isPeralihanClass(resolvedKelas) ? 'Peralihan' : rawTingkatan;
+
   return {
     idMurid: examProfile?.idMurid || firstIdMurid || student.idMurid,
     nama: examProfile?.nama || firstNama || student.nama,
-    tingkatan: examProfile?.tingkatan || firstTingkatan || student.tingkatan,
-    kelas: examProfile?.kelas || firstKelas || student.kelas,
+    tingkatan: resolvedTingkatan,
+    kelas: resolvedKelas,
     pakej: examProfile?.pakej || firstPakej || student.pakej,
     emelDelima: examProfile?.emelDelima ?? firstEmel ?? student.emelDelima ?? '',
     guruKelas: examProfile?.guruKelas ?? firstGuru ?? student.guruKelas ?? '',
@@ -634,7 +716,10 @@ export function buildExamDatasetSummaries(db: DatabaseSchema): ExamDatasetSummar
     }
     const stu = studentMap.get(r.muridId);
     const prof = stu?.examProfiles?.[key];
-    const form = prof?.tingkatan || r.tingkatan || stu?.tingkatan || 'Lain-lain';
+    const resolvedKelas = prof?.kelas || r.kelas || stu?.kelas || '';
+    const form = isPeralihanClass(resolvedKelas)
+      ? 'Peralihan'
+      : prof?.tingkatan || r.tingkatan || stu?.tingkatan || 'Lain-lain';
     entry.studentForms.set(r.muridId, form);
     entry.resultCount++;
   }
@@ -653,7 +738,11 @@ export function buildExamDatasetSummaries(db: DatabaseSchema): ExamDatasetSummar
         map.set(key, entry);
       }
       if (!entry.studentForms.has(stu.id)) {
-        entry.studentForms.set(stu.id, prof.tingkatan || stu.tingkatan || 'Lain-lain');
+        const resolvedKelas = prof.kelas || stu.kelas || '';
+        entry.studentForms.set(
+          stu.id,
+          isPeralihanClass(resolvedKelas) ? 'Peralihan' : prof.tingkatan || stu.tingkatan || 'Lain-lain'
+        );
       }
     }
   }
@@ -710,7 +799,8 @@ export function buildStudentSlip(
   );
 
   const examStudent = resolveStudentForExam(db, student, tahun, jenisPeperiksaan, sortedResults);
-  const activeScale = getGradeScaleForStudent(examStudent.tingkatan, db.TETAPAN);
+  const isLowerSec = isLowerSecondaryForm(examStudent.tingkatan, examStudent.kelas);
+  const activeScale = getGradeScaleForStudent(examStudent.tingkatan, db.TETAPAN, examStudent.kelas);
   const scaleMap = new Map(activeScale.map((g) => [g.gred.toUpperCase(), g]));
   const maxScaleGp = Math.max(...activeScale.map((g) => g.nilaiGred), 6);
 
@@ -741,9 +831,9 @@ export function buildStudentSlip(
       : 0;
 
   const totalGradePoints = rows.reduce((acc, r) => {
-    if (r.gred === 'TH') return acc + (isLowerSecondaryForm(examStudent.tingkatan) ? maxScaleGp + 1 : 9);
+    if (r.gred === 'TH') return acc + (isLowerSec ? maxScaleGp + 1 : 9);
     const rule = scaleMap.get(r.gred);
-    return acc + (rule ? rule.nilaiGred : isLowerSecondaryForm(examStudent.tingkatan) ? maxScaleGp : 9);
+    return acc + (rule ? rule.nilaiGred : isLowerSec ? maxScaleGp : 9);
   }, 0);
   const gredPurata = jumlahSubjek > 0 ? Number((totalGradePoints / jumlahSubjek).toFixed(2)) : 0;
 
@@ -752,7 +842,7 @@ export function buildStudentSlip(
   for (const row of rows) {
     gradeCounts.set(row.gred, (gradeCounts.get(row.gred) || 0) + 1);
   }
-  const baseOrder = isLowerSecondaryForm(examStudent.tingkatan)
+  const baseOrder = isLowerSec
     ? ['A', 'B', 'C', 'D', 'E', 'F', 'TH']
     : ['A+', 'A', 'A-', 'B+', 'B', 'C+', 'C', 'D', 'E', 'G', 'TH'];
   const extraGrades = Array.from(gradeCounts.keys()).filter((g) => !baseOrder.includes(g));
@@ -1109,6 +1199,7 @@ export function restoreDatabaseFromPayload(
     PENTADBIR: nextAdmins,
     LOG_AKTIVITI: nextLogs,
   };
+  fixMisclassifiedPeralihanRecords(nextDb);
 
   const sourceLabel = options?.sourceLabel || 'Sandaran JSON';
   appendLog(

@@ -44,7 +44,12 @@ import {
   verifyPassword,
   writeRollingSafetyBackup,
 } from './server/db';
-import { computeGradeFromScale, getGradeScaleForStudent, isLowerSecondaryForm } from './server/seed';
+import {
+  computeGradeFromScale,
+  getGradeScaleForStudent,
+  isLowerSecondaryForm,
+  isPeralihanClass,
+} from './server/seed';
 import type {
   CsvDriveLinkConfig,
   FormGradeAnalysisRow,
@@ -408,14 +413,16 @@ async function startServer() {
       return;
     }
 
+    const cleanKelas = String(kelas).trim().toUpperCase();
+    const resolvedTingkatan = isPeralihanClass(cleanKelas) ? 'Peralihan' : String(tingkatan).trim();
     const newStudent: StudentRecord = {
       id: `stu-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
       idMurid: String(idMurid || `STD-${Date.now().toString().slice(-6)}`).trim(),
       nama: String(nama).trim().toUpperCase(),
       noIc: cleanIc,
-      tingkatan: String(tingkatan).trim(),
-      kelas: String(kelas).trim().toUpperCase(),
-      pakej: String(pakej || inferPakejFromKelas(String(kelas))).trim(),
+      tingkatan: resolvedTingkatan,
+      kelas: cleanKelas,
+      pakej: String(pakej || inferPakejFromKelas(cleanKelas)).trim(),
       guruKelas: guruKelas ? String(guruKelas).trim() : '',
       kelasTahunDepan: kelasTahunDepan ? String(kelasTahunDepan).trim().toUpperCase() : '',
       emelDelima: emelDelima ? String(emelDelima).trim() : '',
@@ -450,13 +457,16 @@ async function startServer() {
       return;
     }
 
+    const nextKelas = kelas !== undefined ? String(kelas).trim().toUpperCase() : db.MURID[idx].kelas;
+    const rawNextTingkatan =
+      tingkatan !== undefined ? String(tingkatan).trim() : db.MURID[idx].tingkatan;
     const updated: StudentRecord = {
       ...db.MURID[idx],
       idMurid: idMurid !== undefined ? String(idMurid).trim() : db.MURID[idx].idMurid,
       nama: nama !== undefined ? String(nama).trim().toUpperCase() : db.MURID[idx].nama,
       noIc: cleanIc,
-      tingkatan: tingkatan !== undefined ? String(tingkatan).trim() : db.MURID[idx].tingkatan,
-      kelas: kelas !== undefined ? String(kelas).trim().toUpperCase() : db.MURID[idx].kelas,
+      tingkatan: isPeralihanClass(nextKelas) ? 'Peralihan' : rawNextTingkatan,
+      kelas: nextKelas,
       pakej: pakej !== undefined ? String(pakej).trim() : db.MURID[idx].pakej,
       guruKelas: guruKelas !== undefined ? String(guruKelas).trim() : db.MURID[idx].guruKelas,
       kelasTahunDepan:
@@ -700,7 +710,7 @@ async function startServer() {
         markah = Math.round(num);
       }
 
-      const activeScale = getGradeScaleForStudent(examStudent.tingkatan, db.TETAPAN);
+      const activeScale = getGradeScaleForStudent(examStudent.tingkatan, db.TETAPAN, examStudent.kelas);
       const gred =
         item.gred && String(item.gred).trim() !== ''
           ? String(item.gred).trim().toUpperCase()
@@ -853,7 +863,7 @@ async function startServer() {
         }
       }
 
-      const activeScale = getGradeScaleForStudent(examStu?.tingkatan, db.TETAPAN);
+      const activeScale = getGradeScaleForStudent(examStu?.tingkatan, db.TETAPAN, examStu?.kelas);
       const gred =
         row.gred && String(row.gred).trim() !== ''
           ? String(row.gred).trim().toUpperCase()
@@ -1386,15 +1396,15 @@ async function startServer() {
       new Set(resolvedEntries.map(({ resolved }) => resolved.tingkatan).filter(Boolean))
     ).sort((a, b) => formRank(a) - formRank(b) || a.localeCompare(b));
 
-    const matchesTingkatan = (tingkatan: string): boolean => {
+    const matchesTingkatan = (tingkatan: string, kelas?: string): boolean => {
       if (!filterTingkatan) return true;
-      if (filterTingkatan === 'MENENGAH_ATAS') return !isLowerSecondaryForm(tingkatan);
-      if (filterTingkatan === 'MENENGAH_RENDAH') return isLowerSecondaryForm(tingkatan);
+      if (filterTingkatan === 'MENENGAH_ATAS') return !isLowerSecondaryForm(tingkatan, kelas);
+      if (filterTingkatan === 'MENENGAH_RENDAH') return isLowerSecondaryForm(tingkatan, kelas);
       return tingkatan.trim().toUpperCase() === filterTingkatan.toUpperCase();
     };
 
     const studentsByTingkatan = resolvedEntries.filter(({ resolved }) =>
-      matchesTingkatan(resolved.tingkatan)
+      matchesTingkatan(resolved.tingkatan, resolved.kelas)
     );
     const availableClasses = Array.from(
       new Set(studentsByTingkatan.map(({ resolved }) => resolved.kelas).filter(Boolean))
@@ -1553,8 +1563,11 @@ async function startServer() {
 
     for (const r of filteredResults) {
       const resolvedStu = resolvedMap.get(r.muridId);
-      const tingkatan = resolvedStu?.tingkatan || r.tingkatan || 'Tingkatan 5';
-      const isLower = isLowerSecondaryForm(tingkatan);
+      const rawKelas = resolvedStu?.kelas || r.kelas || '';
+      const tingkatan = isPeralihanClass(rawKelas)
+        ? 'Peralihan'
+        : resolvedStu?.tingkatan || r.tingkatan || 'Tingkatan 5';
+      const isLower = isLowerSecondaryForm(tingkatan, rawKelas);
       const tier: SchoolTier = isLower ? 'MENENGAH_RENDAH' : 'MENENGAH_ATAS';
       const baseKeys = isLower ? lowerBaseKeys : upperBaseKeys;
       const ruleMap = isLower ? lowerRuleMap : upperRuleMap;

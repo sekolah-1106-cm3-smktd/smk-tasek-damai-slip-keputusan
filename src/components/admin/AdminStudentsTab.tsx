@@ -659,8 +659,21 @@ export const AdminStudentsTab: React.FC<AdminStudentsTabProps> = ({
                   <input
                     type="text"
                     value={form.kelas}
-                    onChange={(e) => setForm({ ...form, kelas: e.target.value })}
-                    placeholder="Contoh: 5 STEM"
+                    onChange={(e) => {
+                      const nextKelas = e.target.value;
+                      const upperK = nextKelas.trim().toUpperCase();
+                      const isPer =
+                        upperK.includes('PERALIHAN') ||
+                        /^PER(?:\s|-|\d|$)/.test(upperK) ||
+                        /^P\.?\s*A\.?(?:\s|-|\d|$)/.test(upperK) ||
+                        /^P(?:\s|-|\d|$)/.test(upperK);
+                      setForm({
+                        ...form,
+                        kelas: nextKelas,
+                        ...(isPer ? { tingkatan: 'Peralihan' } : {}),
+                      });
+                    }}
+                    placeholder="Contoh: 5 STEM atau PA1"
                     required
                     className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   />

@@ -30,22 +30,41 @@ export const DEFAULT_LOWER_SECONDARY_GRADE_SCALE: GradeRule[] = [
   { gred: 'F', minMarkah: 0, maxMarkah: 19, lulus: false, nilaiGred: 6, keterangan: 'Belum Mencapai Tahap Minimum / Gagal' },
 ];
 
-export function isLowerSecondaryForm(tingkatan?: string): boolean {
-  const t = String(tingkatan || '').trim().toUpperCase();
+export function isPeralihanClass(value?: string): boolean {
+  const v = String(value || '').replace(/\s+/g, ' ').trim().toUpperCase();
+  if (!v) return false;
   return (
+    v.includes('PERALIHAN') ||
+    /^PER(?:\s|-|\d|$)/.test(v) ||
+    /^P\.?\s*A\.?(?:\s|-|\d|$)/.test(v) ||
+    /^P(?:\s|-|\d|$)/.test(v)
+  );
+}
+
+export function isLowerSecondaryForm(tingkatan?: string, kelas?: string): boolean {
+  const t = String(tingkatan || '').trim().toUpperCase();
+  if (
     t === 'PERALIHAN' ||
+    t.includes('PERALIHAN') ||
     t === 'TINGKATAN 1' ||
     t === 'TINGKATAN 2' ||
     t === 'TINGKATAN 3' ||
-    /^(P|1|2|3)(\s|$)/.test(t)
-  );
+    /^(P|PA|PER|1|2|3)(\s|-|\d|$)/.test(t)
+  ) {
+    return true;
+  }
+  if (kelas && isPeralihanClass(kelas)) {
+    return true;
+  }
+  return false;
 }
 
 export function getGradeScaleForStudent(
   tingkatan: string | undefined,
-  settings?: { skalaGred?: GradeRule[]; skalaGredMenengahRendah?: GradeRule[] }
+  settings?: { skalaGred?: GradeRule[]; skalaGredMenengahRendah?: GradeRule[] },
+  kelas?: string
 ): GradeRule[] {
-  if (isLowerSecondaryForm(tingkatan)) {
+  if (isLowerSecondaryForm(tingkatan, kelas)) {
     return settings?.skalaGredMenengahRendah && settings.skalaGredMenengahRendah.length > 0
       ? settings.skalaGredMenengahRendah
       : DEFAULT_LOWER_SECONDARY_GRADE_SCALE;

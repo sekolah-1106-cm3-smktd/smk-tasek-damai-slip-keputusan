@@ -150,7 +150,12 @@ const SHORT_CODE_SUBJECT_MAP: Record<string, { kod: string; nama: string }> = {
 export function normalizeTingkatanLabel(raw: string): string | null {
   const upper = raw.replace(/\s+/g, ' ').trim().toUpperCase();
   if (!upper) return null;
-  if (upper.includes('PERALIHAN') || /^P(\s|-|$)/.test(upper)) {
+  if (
+    upper.includes('PERALIHAN') ||
+    /^PER(?:\s|-|\d|$)/.test(upper) ||
+    /^P\.?\s*A\.?(?:\s|-|\d|$)/.test(upper) ||
+    /^P(?:\s|-|\d|$)/.test(upper)
+  ) {
     return 'Peralihan';
   }
   const explicitMatch = upper.match(/^(?:TINGKATAN|TING\.?|FORM|KELAS|T|F)?\s*([1-5])(?:\b|[^0-9]|$)/);
@@ -171,6 +176,9 @@ export function inferTingkatanFromKelas(kelas: string, explicitTingkatan?: strin
 }
 
 export function inferPakejFromKelas(kelas: string): string {
+  if (normalizeTingkatanLabel(kelas) === 'Peralihan') {
+    return 'Kelas Peralihan (Amalan Bahasa Melayu)';
+  }
   const upper = kelas.toUpperCase();
   if (upper.includes('STEM')) return 'Aliran STEM';
   if (upper.includes('AK')) return 'Aliran Perakaunan & Perniagaan';
@@ -664,7 +672,7 @@ export function importCsvIntoDatabase(
     }
 
     syncedStudentIdSet.add(student.id);
-    const activeScale = getGradeScaleForStudent(tingkatan, db.TETAPAN);
+    const activeScale = getGradeScaleForStudent(tingkatan, db.TETAPAN, kelas);
 
     for (const sc of subjectCols) {
       const rawMark = (row[sc.markCol] || '').trim();
